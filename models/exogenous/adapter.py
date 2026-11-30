@@ -34,7 +34,7 @@ class PatchQueryFusion(PatchFusion):
     ):
         super().__init__(global_args, backbone, **kwargs)
         del self.fusion
-        if fusion_mode not in ("none", "mlp", "cross", "v1", "v2", "homogeneous"):
+        if fusion_mode not in ("none", "mlp", "cross", "v1", "v2", "homogeneous", "input_graph"):
             raise ValueError("Unsupported query fusion mode")
         self.mode = fusion_mode
         dim = self.core.decoder[0].in_features
@@ -43,6 +43,12 @@ class PatchQueryFusion(PatchFusion):
                 len(self.target_ids),
                 len(self.exogenous_ids),
                 kwargs.get("fusion_hidden", 64),
+            )
+        elif fusion_mode == "input_graph":
+            from .input_graph import InputGraphAdapter
+            self.fusion = InputGraphAdapter(
+                self.num_vars, plugin_hidden, plugin_heads, chunk_size,
+                use_time_bias, use_variable_bias,
             )
         elif fusion_mode == "homogeneous":
             from .homogeneous import HomogeneousCrossFusion
@@ -84,6 +90,8 @@ class PatchQueryFusion(PatchFusion):
             global_args["query_fusion_protocol"].update(self.fusion.protocol())
 
     def encode_queries(self, b):
+        if self.mode == "input_graph":
+            b = self.fusion.enhance_inputs(b, self.backbone_ids, len(self.target_ids))
         return self.core.encode_queries(
             b["batch_backbone_queries"],
             b["batch_backbone_values"],
@@ -131,7 +139,7 @@ class PatchQueryFusion(PatchFusion):
 
     def forward(self, **b):
         features = self.encode_queries(b)
-        if self.mode not in ("none", "mlp"):
+        if self.mode not in ("none", "mlp", "input_graph"):
             features = self.fuse(features, b)
         prediction = self.decode(features)
         if self.mode == "mlp":

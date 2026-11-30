@@ -14,6 +14,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 VARIANTS = {
+    "input_graph": dict(fusion_mode="input_graph", plugin_hidden=32, plugin_heads=2),
     "vorodgt": dict(
         fusion_mode="v1", x_encoder="vorodgt", allow_future_x=True, x_layers=2
     ),
@@ -165,6 +166,12 @@ def main():
         p.error("--batch-size must be positive")
     if "original" in a.variants and a.input_mode != "FullExo":
         p.error("original preserves all variable histories; use --input-mode FullExo")
+    if "input_graph" in a.variants:
+        if a.backbone_history != "y" or any(
+            b not in ("TPatchQueryFusion", "HiPatchQueryFusion", "MTANQueryFusion")
+            for b in a.backbones
+        ):
+            p.error("input_graph requires Y-only backbone history and t-PatchGNN, Hi-Patch or mTAND")
     if "homogeneous" in a.variants and any(
         b not in ("TPatchQueryFusion", "HiPatchQueryFusion", "MTANQueryFusion")
         for b in a.backbones

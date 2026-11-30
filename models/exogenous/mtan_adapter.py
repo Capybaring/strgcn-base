@@ -28,7 +28,7 @@ class MTANQueryFusion(PatchQueryFusion):
         **fusion_params,
     ):
         nn.Module.__init__(self)
-        if fusion_mode not in ("none", "mlp", "cross", "v1", "v2", "homogeneous"):
+        if fusion_mode not in ("none", "mlp", "cross", "v1", "v2", "homogeneous", "input_graph"):
             raise ValueError("Unsupported mTAN fusion mode")
         if kl_weight < 0:
             raise ValueError("kl_weight must be nonnegative")
@@ -55,6 +55,14 @@ class MTANQueryFusion(PatchQueryFusion):
         if fusion_mode == "mlp":
             self.fusion = DAGMLPFusion(
                 len(self.target_ids), len(self.exogenous_ids), fusion_hidden
+            )
+        elif fusion_mode == "input_graph":
+            from .input_graph import InputGraphAdapter
+            self.fusion = InputGraphAdapter(
+                self.num_vars, plugin_hidden, plugin_heads,
+                fusion_params.get("chunk_size", 128),
+                fusion_params.get("use_time_bias", True),
+                fusion_params.get("use_variable_bias", True),
             )
         elif fusion_mode == "homogeneous":
             from .homogeneous import HomogeneousCrossFusion
@@ -87,6 +95,8 @@ class MTANQueryFusion(PatchQueryFusion):
             global_args["query_fusion_protocol"].update(self.fusion.protocol())
 
     def encode_queries(self, b):
+        if self.mode == "input_graph":
+            b = self.fusion.enhance_inputs(b, self.backbone_ids, len(self.target_ids))
         z = self.core.encode(
             b["batch_backbone_mtan_values"],
             b["batch_backbone_mtan_times"],
