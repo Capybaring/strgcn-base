@@ -1,5 +1,18 @@
 
 # STRGCN
+
+### VoroDGT: simplified absolute-density plugin
+
+The new `vorodgt` variant matches the simplified model diagram:
+`d_i = phi(ordered_absolute_density_i)` and `b_ij = eta([d_i, existing_variable_embedding_j])`.
+It uses two star graph blocks, no density reference calibration or relative-density
+features. The older `voronoi_star` variant retains its previous meaning and results.
+See the [new algorithm and launch guide (中文)](docs/VORODGT_zh.md).
+
+```bash
+COMPARE=1 BATCH_SIZE=32 bash scripts/run_vorodgt_query_fusion.sh all all --device cuda:1
+```
+
 The code for **STRGCN: Capturing Asynchronous Spatio-Temporal Dependencies in Irregular Multivariate Time Series**
 
 

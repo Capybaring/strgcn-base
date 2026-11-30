@@ -14,6 +14,16 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 VARIANTS = {
+    "vorodgt": dict(
+        fusion_mode="v1", x_encoder="vorodgt", allow_future_x=True, x_layers=2
+    ),
+    "vorodgt_no_density": dict(
+        fusion_mode="v1",
+        x_encoder="vorodgt",
+        allow_future_x=True,
+        x_layers=2,
+        use_density_encoding=False,
+    ),
     "homogeneous": dict(fusion_mode="homogeneous"),
     "base": dict(fusion_mode="none"),
     "original": dict(fusion_mode="none"),
@@ -123,7 +133,10 @@ def main():
         default=["TPatchQueryFusion", "HiPatchQueryFusion"],
     )
     p.add_argument(
-        "--variants", nargs="+", choices=list(VARIANTS), default=[v for v in VARIANTS if v != "homogeneous"]
+        "--variants",
+        nargs="+",
+        choices=list(VARIANTS),
+        default=[v for v in VARIANTS if v != "homogeneous"],
     )
     p.add_argument("--seeds", nargs="+", type=int, default=[3407])
     p.add_argument("--device", default="cpu")
@@ -152,9 +165,10 @@ def main():
         p.error("--batch-size must be positive")
     if "original" in a.variants and a.input_mode != "FullExo":
         p.error("original preserves all variable histories; use --input-mode FullExo")
-    if "homogeneous" in a.variants and any(b not in (
-        "TPatchQueryFusion", "HiPatchQueryFusion", "MTANQueryFusion"
-    ) for b in a.backbones):
+    if "homogeneous" in a.variants and any(
+        b not in ("TPatchQueryFusion", "HiPatchQueryFusion", "MTANQueryFusion")
+        for b in a.backbones
+    ):
         p.error("homogeneous supports only t-PatchGNN, Hi-Patch and mTAND")
     out = a.output.resolve()
     out.mkdir(parents=True, exist_ok=False)

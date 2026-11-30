@@ -10,6 +10,7 @@ from .irregular_graph_transformer import IrregularGraphTransformer
 from .strgcn_encoder import STRGCNExogenousEncoder
 from .voronoi_graph_transformer import VoronoiGraphTransformer
 from .voronoi_star import VoronoiStarTransformer
+from .vorodgt import VoroDGT
 
 
 @dataclass
@@ -70,9 +71,10 @@ class DynamicLagFusion(nn.Module):
             "irgraph",
             "voronoi",
             "voronoi_star",
+            "vorodgt",
         ):
             raise ValueError(
-                "x_encoder must be pointwise, strgcn, irgraph, voronoi or voronoi_star"
+                "x_encoder must be pointwise, strgcn, irgraph, voronoi, voronoi_star or vorodgt"
             )
         if x_encoder != "pointwise" and not allow_future_x:
             raise ValueError("Unrestricted X encoding requires allow_future_x=True")
@@ -149,12 +151,24 @@ class DynamicLagFusion(nn.Module):
                 dropout,
                 use_density_encoding,
             )
+        elif x_encoder == "vorodgt":
+            self.x_context = VoroDGT(
+                hidden,
+                num_variables,
+                heads,
+                x_node_dim,
+                x_layers,
+                chunk_size,
+                dropout,
+                use_density_encoding,
+            )
 
     def protocol(self):
         is_gcn = self.x_encoder_type == "strgcn"
         is_graph = self.x_encoder_type == "irgraph"
         is_voronoi = self.x_encoder_type == "voronoi"
         is_star = self.x_encoder_type == "voronoi_star"
+        is_simple = self.x_encoder_type == "vorodgt"
         is_density_node = is_voronoi and self.x_context.density_location == "node"
         is_concat = is_density_node and self.x_context.node_encoding == "concat"
         return dict(
@@ -163,14 +177,16 @@ class DynamicLagFusion(nn.Module):
             if self.allow_future_x
             else "source_time <= query_time",
             x_internal_visibility="receiver-centered strict left/right and synchronous X timestamp groups"
-            if is_star
+            if is_star or is_simple
             else "all supplied observed X"
             if self.x_context is not None
             else "pointwise",
             mask="valid observations only; queries never sources"
             if self.allow_future_x
             else "physical source_time <= query_time; queries never sources",
-            x_operator="Voronoi-Graph Former; sparse star vector attention, residual and FFN"
+            x_operator="VoroDGT; absolute-density simplified star vector attention, residual and FFN"
+            if is_simple
+            else "Voronoi-Graph Former; sparse star vector attention, residual and FFN"
             if is_star
             else "STRGCN middle-stage joint relations and low-rank Chebyshev; no Sandwich"
             if is_gcn
@@ -251,6 +267,25 @@ class DynamicLagFusion(nn.Module):
                     reference_calibration_required=True,
                 )
                 if is_star
+                else {}
+            ),
+            **(
+                dict(
+                    architecture="VoroDGT absolute-density simplified v1",
+                    density_attention_encoding=self.x_context.use_density_encoding,
+                    density_node_encoding=False,
+                    density="rho=1/L; bilateral half-span; one-sided mirror; unknown zero sentinel",
+                    density_reference="none; no training calibration or relative normalization",
+                    density_input="raw absolute density in fixed global variable-ID order; own variable included; inactive/missing slots zero",
+                    density_context="d_i=phi(rho_i); one small MLP, no identity input, log transform or pooling",
+                    density_injection="b_ij=eta_layer([d_i,E_cj]); reuse node variable embedding; no q/k, edge type, z, a or S input",
+                    density_gate="zero-initialized per-head/channel vector",
+                    attention_normalization="per-channel softmax over the same star neighbors",
+                    node_input_fusion="value_linear + variable_embedding + time_features; content-only LayerNorm(d)",
+                    reference_calibration_required=False,
+                    no_density_ablation="identical stars and parameters; bypass phi and eta",
+                )
+                if is_simple
                 else {}
             ),
             **(
