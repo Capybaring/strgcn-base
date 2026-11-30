@@ -14,6 +14,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 VARIANTS = {
+    "homogeneous": dict(fusion_mode="homogeneous"),
     "base": dict(fusion_mode="none"),
     "original": dict(fusion_mode="none"),
     "mlp": dict(fusion_mode="mlp"),
@@ -122,7 +123,7 @@ def main():
         default=["TPatchQueryFusion", "HiPatchQueryFusion"],
     )
     p.add_argument(
-        "--variants", nargs="+", choices=list(VARIANTS), default=list(VARIANTS)
+        "--variants", nargs="+", choices=list(VARIANTS), default=[v for v in VARIANTS if v != "homogeneous"]
     )
     p.add_argument("--seeds", nargs="+", type=int, default=[3407])
     p.add_argument("--device", default="cpu")
@@ -151,6 +152,10 @@ def main():
         p.error("--batch-size must be positive")
     if "original" in a.variants and a.input_mode != "FullExo":
         p.error("original preserves all variable histories; use --input-mode FullExo")
+    if "homogeneous" in a.variants and any(b not in (
+        "TPatchQueryFusion", "HiPatchQueryFusion", "MTANQueryFusion"
+    ) for b in a.backbones):
+        p.error("homogeneous supports only t-PatchGNN, Hi-Patch and mTAND")
     out = a.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
     data_root = a.data_root.resolve()
@@ -198,6 +203,8 @@ def main():
                         ] = a.max_samples_per_split
                     dp = c["data_config"]["dataset_params"]
                     dp["backbone_history"] = a.backbone_history
+                    if variant == "homogeneous":
+                        dp["homogeneous_plugin"] = True
                     if a.input_mode == "NoExo":
                         dp["use_exogenous"] = False
                     if a.input_mode == "HistExo":

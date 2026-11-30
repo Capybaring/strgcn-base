@@ -323,3 +323,5 @@ Existing Voronoi variants remain available. See the
 ```bash
 COMPARE=1 BATCH_SIZE=16 bash scripts/run_voronoi_star_query_fusion.sh hipatch mimic --device cuda:1
 ```
+
+同构外生插件消融（t-PatchGNN / Hi-Patch / mTAND + cross-attention）：见 [运行与接口说明](docs/HOMOGENEOUS_PLUGIN_zh.md)。

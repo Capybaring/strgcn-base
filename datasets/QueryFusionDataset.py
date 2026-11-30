@@ -4,11 +4,15 @@ from .TPatchFusionDataset import TPatchFusionDataset
 
 
 class QueryFusionDataset(TPatchFusionDataset):
-    def __init__(self, *args, backbone_history="y", **kwargs):
+    def __init__(self, *args, backbone_history="y", homogeneous_plugin=False, **kwargs):
         if backbone_history not in ("y", "yx"):
             raise ValueError("backbone_history must be y or yx")
         self.backbone_history = backbone_history
+        self.homogeneous_plugin = homogeneous_plugin
         super().__init__(*args, **kwargs)
+        if homogeneous_plugin:
+            from models.exogenous.homogeneous import configure_packing
+            configure_packing(self)
         self.global_args["query_fusion_protocol"] = dict(
             backbone_history=backbone_history,
             source="raw observed X nodes",
@@ -23,4 +27,7 @@ class QueryFusionDataset(TPatchFusionDataset):
             out["batch_backbone_mask"][..., n:] = 0
             out["batch_backbone_values"][..., n:] = 0
             out["batch_backbone_times"][..., n:] = 0
+        if self.homogeneous_plugin:
+            from models.exogenous.homogeneous import pack_exogenous
+            pack_exogenous(self, batch, out)
         return out

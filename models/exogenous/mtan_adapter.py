@@ -28,7 +28,7 @@ class MTANQueryFusion(PatchQueryFusion):
         **fusion_params,
     ):
         nn.Module.__init__(self)
-        if fusion_mode not in ("none", "mlp", "cross", "v1", "v2"):
+        if fusion_mode not in ("none", "mlp", "cross", "v1", "v2", "homogeneous"):
             raise ValueError("Unsupported mTAN fusion mode")
         if kl_weight < 0:
             raise ValueError("kl_weight must be nonnegative")
@@ -55,6 +55,13 @@ class MTANQueryFusion(PatchQueryFusion):
         if fusion_mode == "mlp":
             self.fusion = DAGMLPFusion(
                 len(self.target_ids), len(self.exogenous_ids), fusion_hidden
+            )
+        elif fusion_mode == "homogeneous":
+            from .homogeneous import HomogeneousCrossFusion
+            self.fusion = HomogeneousCrossFusion.mtan(
+                global_args, self.core.query_dim, plugin_hidden, plugin_heads, kl_weight,
+                dict(hid_dim=hid_dim, latent_dim=latent_dim, gen_hidden=gen_hidden,
+                     te_dim=te_dim, num_ref_points=num_ref_points, n_heads=n_heads),
             )
         elif fusion_mode != "none":
             self.fusion = DynamicLagFusion(
@@ -103,4 +110,7 @@ class MTANQueryFusion(PatchQueryFusion):
     def auxiliary_loss(self):
         if self.core.kl is None:
             raise RuntimeError("mTAN must run forward before requesting its KL loss")
-        return self.kl_weight * self.core.kl
+        loss = self.kl_weight * self.core.kl
+        if self.mode == "homogeneous":
+            loss = loss + self.fusion.auxiliary_loss()
+        return loss

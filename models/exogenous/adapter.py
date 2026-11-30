@@ -34,7 +34,7 @@ class PatchQueryFusion(PatchFusion):
     ):
         super().__init__(global_args, backbone, **kwargs)
         del self.fusion
-        if fusion_mode not in ("none", "mlp", "cross", "v1", "v2"):
+        if fusion_mode not in ("none", "mlp", "cross", "v1", "v2", "homogeneous"):
             raise ValueError("Unsupported query fusion mode")
         self.mode = fusion_mode
         dim = self.core.decoder[0].in_features
@@ -43,6 +43,11 @@ class PatchQueryFusion(PatchFusion):
                 len(self.target_ids),
                 len(self.exogenous_ids),
                 kwargs.get("fusion_hidden", 64),
+            )
+        elif fusion_mode == "homogeneous":
+            from .homogeneous import HomogeneousCrossFusion
+            self.fusion = HomogeneousCrossFusion.patch(
+                global_args, backbone, dim, plugin_hidden, plugin_heads, kwargs
             )
         elif fusion_mode != "none":
             self.fusion = DynamicLagFusion(
@@ -107,6 +112,8 @@ class PatchQueryFusion(PatchFusion):
         return Observations(values, times, ids, mask)
 
     def fuse(self, features, b):
+        if self.mode == "homogeneous":
+            return self.fusion(features, b)
         B, Q, Y, D = features.shape
         role, valid = b["batch_node_type"], b["batch_pad_mask"].bool()
         times = b["batch_backbone_queries"][..., None].expand(B, Q, Y).reshape(B, -1)

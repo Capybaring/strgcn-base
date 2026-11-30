@@ -1,4 +1,4 @@
-"""DIST protocols, all 15 query-fusion combinations and CLI exports."""
+"""DIST protocols, all query-fusion combinations and CLI exports."""
 
 import copy
 import json
@@ -19,7 +19,7 @@ from utils.scaler import ExEnProcessedMinMaxScaler
 
 ROOT = Path(__file__).resolve().parents[1]
 BACKBONES = ("TPatchQueryFusion", "HiPatchQueryFusion", "MTANQueryFusion")
-METHODS = ("original", "base", "mlp", "v1", "strgcn")
+METHODS = ("original", "base", "mlp", "v1", "strgcn", "homogeneous")
 
 
 def archive(path):
@@ -54,6 +54,8 @@ def test_dist_methods_backward_and_label_isolation(tmp_path, backbone, method):
     scaler = ExEnProcessedMinMaxScaler()
     scaler.fit(data["train_data"])
     dp = dict(c["data_config"]["dataset_params"])
+    if method == "homogeneous":
+        dp["homogeneous_plugin"] = True
     name = c["data_config"]["dataset_name"]
     if method == "original":
         name = (
@@ -90,7 +92,7 @@ def test_dist_methods_backward_and_label_isolation(tmp_path, backbone, method):
     )
 
 
-def test_dist_cli_all_fifteen_and_equal_metric_targets(tmp_path):
+def test_dist_cli_all_methods_and_equal_metric_targets(tmp_path):
     path = tmp_path / "DIST.npz"
     archive(path)
     output = tmp_path / "runs"
@@ -125,7 +127,7 @@ def test_dist_cli_all_fifteen_and_equal_metric_targets(tmp_path):
     )
     assert run.returncode == 0, run.stdout + run.stderr
     rows = json.loads((output / "summary.json").read_text())
-    assert len(rows) == 15 and all(r["exit_code"] == 0 for r in rows)
+    assert len(rows) == len(BACKBONES) * len(METHODS) and all(r["exit_code"] == 0 for r in rows)
     for backbone in BACKBONES:
         selected = []
         for method in METHODS:
