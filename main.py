@@ -518,9 +518,9 @@ def main(args):
             if 'original_baseline_protocol' in global_args:
                 protocol.update(
                     original_baseline=dict(global_args['original_baseline_protocol']),
-                    training_target_ids=packet['target_ids'],
+                    training_target_ids=packet['training_target_ids'],
                     evaluation_scope=trainer.evaluation_scope,
-                    forecast_inputs='all_variable_history_only',
+                    forecast_inputs='Y_history_and_X_history',
                     use_exogenous=True,
                     exogenous_var_ids=packet['role_exogenous_ids'],
                     known_future_exogenous_var_ids=[],

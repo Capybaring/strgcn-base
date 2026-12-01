@@ -264,6 +264,7 @@ def test_launcher_matrix_protocol_and_batch_size(tmp_path):
     assert run.returncode == 0, run.stdout + run.stderr
     configs = list(out.glob("*/*/*/*/config.yaml"))
     assert len(configs) == 30
+    assert {path.parent.name for path in configs} == {"original", "input_graph"}
     for path in configs:
         c = yaml.safe_load(path.read_text())
         p = c["model_config"]["model_params"]
@@ -272,6 +273,8 @@ def test_launcher_matrix_protocol_and_batch_size(tmp_path):
         )
         if path.parent.name == "input_graph":
             assert p["plugin_hidden"] == 32 and p["plugin_heads"] == 2
+        else:
+            assert c["data_config"]["dataset_name"] in ("AllVariablePatchDataset", "AllVariableMTANDataset")
         assert c["train_config"]["batch_size"] == 32
         assert (
             c["data_config"]["dataset_params"]["known_future_exogenous_var_ids"] == []
@@ -299,7 +302,7 @@ def test_one_epoch_real_training_entry(tmp_path, backbone):
             "--backbones",
             backbone,
             "--variants",
-            "base",
+            "original",
             "input_graph",
             "--input-mode",
             "HistExo",

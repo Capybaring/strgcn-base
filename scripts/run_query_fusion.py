@@ -164,8 +164,8 @@ def main():
     a = p.parse_args()
     if a.batch_size is not None and a.batch_size < 1:
         p.error("--batch-size must be positive")
-    if "original" in a.variants and a.input_mode != "FullExo":
-        p.error("original preserves all variable histories; use --input-mode FullExo")
+    if "original" in a.variants and a.input_mode == "NoExo":
+        p.error("original preserves all variable histories; use FullExo or HistExo")
     if "input_graph" in a.variants:
         if a.backbone_history != "y" or any(
             b not in ("TPatchQueryFusion", "HiPatchQueryFusion", "MTANQueryFusion")

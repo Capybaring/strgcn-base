@@ -345,4 +345,6 @@ COMPARE=1 BATCH_SIZE=16 bash scripts/run_voronoi_star_query_fusion.sh hipatch mi
 COMPARE=1 BATCH_SIZE=32 bash scripts/run_input_graph_query_fusion.sh all all --device cuda:1
 ```
 
-上述命令运行 3 个 backbone × 5 个数据集 × base/input_graph，共 30 次；双方统一 HistExo/Y-only 输入范围。去掉 `COMPARE=1` 只跑 15 次插件实验。
+上述命令运行 3 个 backbone × 5 个数据集 × original/input_graph，共 30 次；双方统一 HistExo 信息范围与 Y-only 监督。original 使用历史 X+Y 编码，插件结构保持原样。去掉 `COMPARE=1` 只跑 15 次插件实验。
+
+`original` 现采用内生变量预测损失，与插件任务一致；旧全变量监督结果需重新训练。详见 [公平对照说明](docs/ORIGINAL_BACKBONES_ENDOGENOUS_EVAL_zh.md)。

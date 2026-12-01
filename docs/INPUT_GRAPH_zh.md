@@ -39,7 +39,7 @@ y_tilde_i = y_i + gamma * Linear(m_i)
 # 3 个 backbone × 5 个数据集 × 简单插件 = 15 次
 bash scripts/run_input_graph_query_fusion.sh all all --device cuda:1
 
-# 同时重跑无插件 base，共 30 次；双方都使用 HistExo/Y-only 配置
+# 同时重跑无插件 original，共 30 次；双方都使用 HistExo 与 Y-only 监督
 COMPARE=1 BATCH_SIZE=32 bash scripts/run_input_graph_query_fusion.sh all all --device cuda:1
 
 # 单个实验
@@ -47,3 +47,5 @@ bash scripts/run_input_graph_query_fusion.sh hipatch mimic --device cuda:1
 ```
 
 可通过 `TPATCH_DATA_ROOT`、`DIST_DATA_PATH`、`RUN_DIR`、`PYTHON` 指定路径。`DRY_RUN=1` 只生成实验配置。不要复用已经存在的 RUN_DIR。
+
+`COMPARE=1` 的对照为 `original`（原编码器输入历史 X+Y，只监督 Y），不再是仅输入 Y 的 `base`。插件网络与损失保持原样。旧 original 全变量监督结果需要重跑；见 [公平对照协议](ORIGINAL_BACKBONES_ENDOGENOUS_EVAL_zh.md)。

@@ -6,7 +6,7 @@ if [[ "${1:-}" == --help || "${1:-}" == -h ]]; then
   printf '%s\n' \
     'Usage: bash scripts/run_input_graph_query_fusion.sh [all|tpatchgnn|hipatch|mtand] [all|activity|mimic|physionet|ushcn|dist] [--device cuda:1]' \
     'Defaults: all all; one layer, hidden 32, two heads, historical X -> historical Y.' \
-    'COMPARE=1 runs base and input_graph with the same HistExo/Y-only input protocol.' \
+    'COMPARE=1 runs original and input_graph: identical HistExo availability and Y-only supervision.' \
     'Optional: BATCH_SIZE (default 32), TPATCH_DATA_ROOT, DIST_DATA_PATH, RUN_DIR, PYTHON, DRY_RUN=1.'
   exit 0
 fi
@@ -27,7 +27,7 @@ case "${2:-all}" in
 esac
 variants=(input_graph)
 case "${COMPARE:-0}" in
-  1) variants=(base input_graph) ;;
+  1) variants=(original input_graph) ;;
   0) ;;
   *) echo 'COMPARE must be 0 or 1' >&2; exit 2 ;;
 esac

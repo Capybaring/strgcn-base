@@ -80,7 +80,13 @@ def test_dist_methods_backward_and_label_isolation(tmp_path, backbone, method):
     nodes[future_y, 1] = float("nan")
     torch.testing.assert_close(pred, m(**ds.collate_fn([changed])))
     assert len(ds.packet.get("evaluation_target_ids", ds.packet["target_ids"])) == 9
-    assert len(ds.packet["target_ids"]) == (18 if method == "original" else 9)
+    assert len(ds.packet["target_ids"]) == 9
+    if method == "original":
+        assert ds.packet["training_target_ids"] == ds.packet["evaluation_target_ids"]
+        assert len(ds.packet["training_target_ids"]) == 9
+        assert not torch.isin(b["batch_var_idx"][b["batch_pred_mask"].bool()],
+                              torch.tensor(ds.packet["exogenous_ids"])).any()
+    assert "batch_train_mask" not in b
     assert ds.npatch == 120
     assert b["batch_timestamp"].max() <= 1
     pred.square().mean().backward()
