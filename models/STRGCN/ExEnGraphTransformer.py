@@ -16,6 +16,7 @@ from .SparseRelations import build_sparse_relations, build_within_variable_relat
 from .STRGCNDirect import time_features
 from .TimeEmbedding import TimeEmbedding
 from .PackedAttention import PackedAttentionPlan, pack_attention_plan
+from .relation_attention import relation_qkv
 
 
 class GraphAttentionLayer(nn.Module):
@@ -73,22 +74,14 @@ class GraphAttentionLayer(nn.Module):
         content_q = self.q_proj[index](h)
         if window_state is not None:
             content_q = content_q + self.window_query[index](window_state).unsqueeze(1)
-        q=self._heads(content_q)/math.sqrt(self.head_dim)
-        k=self._heads(self.k_proj[index](h))
-        v=self._heads(self.v_proj[index](h))
-        qs,ks=[q],[k]
-        if self.use_time_bias:
-            times=p.unsqueeze(1).expand(-1,self.num_heads,-1,-1)
-            qs.append(times*self.time_strength[index][None,:,None,None]);ks.append(times)
-        if self.use_variable_bias:
-            u=self.adj_U(ids).reshape(*ids.shape,self.num_heads,-1).transpose(1,2)
-            w=self.adj_V(ids).reshape(*ids.shape,self.num_heads,-1).transpose(1,2)
-            qs.append(u*self.variable_strength[None,:,None,None]);ks.append(w)
-        q,k=torch.cat(qs,-1),torch.cat(ks,-1)
-        # Equal Q/K/V feature widths permit fused SDPA kernels where available.
-        width=math.ceil(q.shape[-1]/8)*8
-        q,k,v=(F.pad(x,(0,width-x.shape[-1])) for x in (q,k,v))
-        return q,k,v
+        return relation_qkv(
+            content_q, self.k_proj[index](h), self.v_proj[index](h), self.num_heads,
+            time_features=p if self.use_time_bias else None,
+            time_strength=self.time_strength[index] if self.use_time_bias else None,
+            variable_u=self.adj_U(ids) if self.use_variable_bias else None,
+            variable_v=self.adj_V(ids) if self.use_variable_bias else None,
+            variable_strength=self.variable_strength if self.use_variable_bias else None,
+        )
 
     def _attend(self,q,k,v,degree):
         dtype=q.dtype

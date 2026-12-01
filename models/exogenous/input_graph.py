@@ -1,16 +1,15 @@
-"""One X-to-Y observation attention step before the native backbone encoder.
+"""Joint-history observation attention before the native backbone encoder.
 
-Uses STRGCN-style continuous-time and directed variable relation biases, with
-content Q/K attention. No density, Voronoi construction, FFN or graph stacking.
+Matches the full model's node encoding, pre-LN and relation score, but retains
+the plugin's scalar readout and zero-gated residual on original Y values.
 """
-
-import math
 
 import torch
 from torch import nn
 from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
 
+from models.STRGCN.relation_attention import relation_qkv
 from models.STRGCN.TimeEmbedding import TimeEmbedding
 
 from .fusion import Observations
@@ -21,44 +20,63 @@ class InputGraphAdapter(nn.Module):
         self,
         num_vars,
         hidden=32,
-        heads=2,
+        heads=4,
         chunk_size=128,
         use_time_bias=True,
         use_variable_bias=True,
+        node_dim=16,
+        use_norm=True,
+        time_embedding_type="rbf",
     ):
         super().__init__()
-        if min(num_vars, hidden, heads, chunk_size) < 1 or hidden % heads or hidden % 2:
+        if (
+            min(num_vars, hidden, heads, chunk_size, node_dim) < 1
+            or hidden % heads
+            or hidden % 2
+        ):
             raise ValueError(
                 "Positive dimensions required; hidden must be even and divisible by heads"
             )
         self.hidden, self.heads, self.width = hidden, heads, hidden // heads
         self.chunk_size = chunk_size
+        self.node_dim = node_dim
+        self.use_norm = use_norm
         self.use_time_bias, self.use_variable_bias = use_time_bias, use_variable_bias
         self.value = nn.Linear(1, hidden)
         self.variable = nn.Embedding(num_vars, hidden)
-        self.time = TimeEmbedding(hidden, "rbf")
+        if time_embedding_type not in ("rbf", "rope", "transformer"):
+            raise ValueError("Use rbf, rope or transformer time embeddings")
+        self.time = TimeEmbedding(hidden, time_embedding_type)
+        self.norm = nn.LayerNorm(hidden) if use_norm else nn.Identity()
         self.q = nn.Linear(hidden, hidden)
         self.k = nn.Linear(hidden, hidden)
         self.v = nn.Linear(hidden, hidden)
         if use_time_bias:
+            self.bias_time = TimeEmbedding(hidden, time_embedding_type)
             self.time_strength = nn.Parameter(torch.ones(heads))
         if use_variable_bias:
-            self.u = nn.Embedding(num_vars, hidden)
-            self.w = nn.Embedding(num_vars, hidden)
+            self.u = nn.Embedding(num_vars, heads * node_dim)
+            self.w = nn.Embedding(num_vars, heads * node_dim)
             self.variable_strength = nn.Parameter(torch.full((heads,), 0.01))
         self.out = nn.Linear(hidden, 1, bias=False)
         self.gate = nn.Parameter(torch.zeros(()))
 
     def protocol(self):
         return {
-            "architecture": "lightweight input graph transformer v1",
+            "architecture": "aligned joint-history input graph transformer v2",
             "interface": "observed Y scalar residual before native backbone encoding",
-            "source": "raw historical X observations only (role 0)",
-            "mask": "physical X source_time <= historical Y receiver_time",
+            "source": "historical X and Y observations (roles 0/1); only Y is written back",
+            "mask": "physical historical source_time <= historical Y receiver_time, including self",
             "allow_future_x": False,
             "graph_layers": 1,
             "plugin_hidden": self.hidden,
             "plugin_heads": self.heads,
+            "relation_node_dim": self.node_dim,
+            "pre_attention_layer_norm": self.use_norm,
+            "time_embedding_type": self.time.time_embedding_type,
+            "independent_input_and_bias_time_encoding": self.use_time_bias,
+            "shared_score_implementation": "models.STRGCN.relation_attention.relation_qkv",
+            "ffn": False,
             "use_time_bias": self.use_time_bias,
             "use_variable_bias": self.use_variable_bias,
             "density": False,
@@ -75,43 +93,49 @@ class InputGraphAdapter(nn.Module):
         times = torch.where(valid, observations.times, 0)
         ids = torch.where(valid, observations.variables, 0).long()
         values = torch.where(valid, observations.values, 0)
-        p = self.time(times, valid)
-        if p.ndim == 2:
+        p0 = self.time(times, valid)
+        if p0.ndim == 2:
+            p0 = p0.unsqueeze(0)
+        h = self.value(values[..., None]) + self.variable(ids) + p0
+        p = self.bias_time(times, valid) if self.use_time_bias else None
+        if p is not None and p.ndim == 2:
             p = p.unsqueeze(0)
-        h = self.value(values[..., None]) + self.variable(ids) + p
         return h, p, times, ids
 
     def forward(self, x: Observations, y: Observations):
-        """Enhance only valid Y observations; empty neighborhoods are identity."""
-        if not x.valid.any() or not y.valid.any():
+        """Read all causal historical X/Y, retaining scalar Y-only writeback."""
+        if not y.valid.any():
             return y.values
-        hx, px, tx, ix = self._encode(x)
-        hy, py, ty, iy = self._encode(y)
-        q = [self._heads(self.q(hy)) / math.sqrt(self.width)]
-        k = [self._heads(self.k(hx))]
-        v = self._heads(self.v(hx))
-        if self.use_time_bias:
-            q.append(
-                py[:, None].expand(-1, self.heads, -1, -1)
-                * self.time_strength[None, :, None, None]
+        history = Observations(
+            *(
+                torch.cat([getattr(x, name), getattr(y, name)], 1)
+                for name in ("values", "times", "variables", "valid")
             )
-            k.append(px[:, None].expand(-1, self.heads, -1, -1))
-        if self.use_variable_bias:
-            q.append(
-                self._heads(self.u(iy)) * self.variable_strength[None, :, None, None]
-            )
-            k.append(self._heads(self.w(ix)))
-        q, k = (torch.cat([part.to(v.dtype) for part in parts], -1) for parts in (q, k))
-        # Equal padded widths permit fused SDPA when the device supports it.
-        width = math.ceil(max(q.shape[-1], self.width) / 8) * 8
-        q, k, v = (F.pad(a, (0, width - a.shape[-1])) for a in (q, k, v))
+        )
+        h, p, times, ids = self._encode(history)
+        normalized = self.norm(h)
+        q, k, v = relation_qkv(
+            self.q(normalized),
+            self.k(normalized),
+            self.v(normalized),
+            self.heads,
+            time_features=p,
+            time_strength=self.time_strength if self.use_time_bias else None,
+            variable_u=self.u(ids) if self.use_variable_bias else None,
+            variable_v=self.w(ids) if self.use_variable_bias else None,
+            variable_strength=self.variable_strength
+            if self.use_variable_bias
+            else None,
+        )
+        q = q[:, :, x.values.shape[1] :]
+        ty = times[:, x.values.shape[1] :]
         blocks = []
         for start in range(0, y.values.shape[1], self.chunk_size):
             end = start + self.chunk_size
             legal = (
                 y.valid[:, start:end, None].bool()
-                & x.valid[:, None].bool()
-                & (tx[:, None] <= ty[:, start:end, None])
+                & history.valid[:, None].bool()
+                & (times[:, None] <= ty[:, start:end, None])
             )
 
             def attend(q_block, key, value, allowed):
@@ -157,7 +181,7 @@ class InputGraphAdapter(nn.Module):
             source = torch.where(
                 batch["batch_pad_mask"][b].bool() & (batch["batch_node_type"][b] == 0)
             )[0]
-            if not len(coordinates[0]) or not len(source):
+            if not len(coordinates[0]):
                 continue
             y_values = values[b][coordinates][None]
             y_times = (

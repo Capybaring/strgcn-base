@@ -39,25 +39,35 @@ def test_independent_attention_formula_causality_and_duplicate_times():
     x, y = example()
     with torch.no_grad():
         m.gate.fill_(0.4)
-    px, py = m.time(x.times, x.valid), m.time(y.times, y.valid)
-    hx = m.value(x.values[..., None]) + m.variable(x.variables) + px
-    hy = m.value(y.values[..., None]) + m.variable(y.variables) + py
+    history = Observations(
+        *(
+            torch.cat([getattr(x, name), getattr(y, name)], 1)
+            for name in ("values", "times", "variables", "valid")
+        )
+    )
+    p0 = m.time(history.times, history.valid)
+    p = m.bias_time(history.times, history.valid)
+    h = m.value(history.values[..., None]) + m.variable(history.variables) + p0
+    normalized = m.norm(h)
     head = lambda a: a.reshape(1, -1, 2, 4).transpose(1, 2)
-    score = head(m.q(hy)) @ head(m.k(hx)).transpose(-1, -2) / 2
+    variable_head = lambda a: a.reshape(1, -1, 2, m.node_dim).transpose(1, 2)
+    score = head(m.q(normalized[:, 4:])) @ head(m.k(normalized)).transpose(-1, -2) / 2
     score = (
         score
-        + m.time_strength[None, :, None, None] * (py @ px.transpose(-1, -2))[:, None]
+        + m.time_strength[None, :, None, None]
+        * (p[:, 4:] @ p.transpose(-1, -2))[:, None]
     )
     score = score + m.variable_strength[None, :, None, None] * (
-        head(m.u(y.variables)) @ head(m.w(x.variables)).transpose(-1, -2)
+        variable_head(m.u(y.variables))
+        @ variable_head(m.w(history.variables)).transpose(-1, -2)
     )
-    legal = x.times[:, None] <= y.times[:, :, None]
+    legal = history.times[:, None] <= y.times[:, :, None]
     score = score.masked_fill(~legal[:, None], -torch.inf)
     weight = torch.where(legal.any(-1)[:, None, :, None], score.softmax(-1), 0)
-    message = (weight @ head(m.v(hx))).transpose(1, 2).reshape(1, 3, 8)
+    message = (weight @ head(m.v(normalized))).transpose(1, 2).reshape(1, 3, 8)
     expected = y.values + m.gate * m.out(message).squeeze(-1)
     torch.testing.assert_close(m(x, y), expected)
-    assert m(x, y)[0, 0] == y.values[0, 0]  # no earlier X
+    assert legal[0, 0].sum() == 1 and legal[0, 0, 4]  # earliest Y reads itself
     changed = copy.deepcopy(x)
     changed.values[0, -1] = 1e6  # later X is excluded
     torch.testing.assert_close(m(changed, y), expected)
@@ -108,7 +118,95 @@ def test_zero_gate_gradient_chunking_padding_permutation_and_reload():
     fresh.load_state_dict(m.state_dict())
     torch.testing.assert_close(before, fresh(x, y))
     padded.valid[:] = False
-    torch.testing.assert_close(m(padded, y), y.values, atol=0, rtol=0)
+    only_y = Observations(
+        *(getattr(x, name)[:, :0] for name in ("values", "times", "variables", "valid"))
+    )
+    torch.testing.assert_close(m(padded, y), m(only_y, y))
+
+
+@pytest.mark.parametrize("embedding", ["rbf", "rope", "transformer"])
+@pytest.mark.parametrize("biases", [True, False])
+def test_common_encoding_scores_and_y_messages_match_full_model(embedding, biases):
+    from models import JointGraphTransformer
+    from models.STRGCN.STRGCNDirect import time_features
+
+    m = (
+        InputGraphAdapter(
+            3,
+            hidden=8,
+            heads=2,
+            time_embedding_type=embedding,
+            use_time_bias=biases,
+            use_variable_bias=biases,
+        )
+        .double()
+        .eval()
+    )
+    full = (
+        JointGraphTransformer(
+            num_vars=3,
+            hid_dim=8,
+            num_heads=2,
+            node_dim=16,
+            dropout=0.0,
+            time_embedding_type=embedding,
+            use_time_bias=biases,
+            use_variable_bias=biases,
+        )
+        .double()
+        .eval()
+    )
+    layer = full.layers[0]
+    for a, b in [
+        (full.encoder, m.value),
+        (full.variable, m.variable),
+        (full.time_embedding, m.time),
+        (layer.norm_attention, m.norm),
+        (layer.q_proj[0], m.q),
+        (layer.k_proj[0], m.k),
+        (layer.v_proj[0], m.v),
+    ]:
+        a.load_state_dict(b.state_dict())
+    if biases:
+        layer.time_embedding.load_state_dict(m.bias_time.state_dict())
+        layer.adj_U.load_state_dict(m.u.state_dict())
+        layer.adj_V.load_state_dict(m.w.state_dict())
+        with torch.no_grad():
+            layer.time_strength[0].copy_(m.time_strength)
+            layer.variable_strength.copy_(m.variable_strength)
+    x, y = example()
+    history = Observations(
+        *(
+            torch.cat([getattr(x, name), getattr(y, name)], 1)
+            for name in ("values", "times", "variables", "valid")
+        )
+    )
+    hp, _, _, _ = m._encode(history)
+    hf = full.encoder(history.values[..., None]) + full.variable(history.variables)
+    hf = hf + time_features(full.time_embedding, history.times, history.valid)
+    torch.testing.assert_close(hp, hf)
+    plugin_messages, full_messages = [], []
+    hp_hook = m.out.register_forward_pre_hook(
+        lambda _, args: plugin_messages.append(args[0])
+    )
+    hf_hook = layer.out_proj[0].register_forward_pre_hook(
+        lambda _, args: full_messages.append(args[0])
+    )
+    m(x, y)
+    full.encode_observations(
+        history.values,
+        history.times,
+        history.variables,
+        torch.tensor([[0, 0, 0, 0, 1, 1, 1]]),
+    )
+    hp_hook.remove()
+    hf_hook.remove()
+    torch.testing.assert_close(
+        plugin_messages[0], full_messages[0][:, 4:], atol=1e-10, rtol=1e-9
+    )
+    assert not hasattr(m, "ffn")
+    if biases:
+        assert m.time is not m.bias_time
 
 
 def prepared_model(tmp_path, backbone, dataset):
@@ -220,7 +318,9 @@ def test_no_exogenous_and_duplicate_native_observations(tmp_path, backbone):
     key = (
         "batch_backbone_mtan_values" if backbone == "mtand" else "batch_backbone_values"
     )
-    torch.testing.assert_close(enhanced[key], no_x[key], atol=0, rtol=0)
+    assert torch.isfinite(enhanced[key]).all()
+    # No external observations still leaves causal Y-to-Y/self neighborhoods.
+    assert not torch.allclose(enhanced[key], no_x[key])
 
 
 @pytest.mark.parametrize(
@@ -272,9 +372,12 @@ def test_launcher_matrix_protocol_and_batch_size(tmp_path):
             "input_graph" if path.parent.name == "input_graph" else "none"
         )
         if path.parent.name == "input_graph":
-            assert p["plugin_hidden"] == 32 and p["plugin_heads"] == 2
+            assert p["plugin_hidden"] == 32 and p["plugin_heads"] == 4
         else:
-            assert c["data_config"]["dataset_name"] in ("AllVariablePatchDataset", "AllVariableMTANDataset")
+            assert c["data_config"]["dataset_name"] in (
+                "AllVariablePatchDataset",
+                "AllVariableMTANDataset",
+            )
         assert c["train_config"]["batch_size"] == 32
         assert (
             c["data_config"]["dataset_params"]["known_future_exogenous_var_ids"] == []
@@ -331,5 +434,10 @@ def test_one_epoch_real_training_entry(tmp_path, backbone):
         next(out.glob("*/activity/3407/input_graph/results/metrics.json")).read_text()
     )
     protocol = metrics["protocol"]["fusion"]
-    assert protocol["architecture"] == "lightweight input graph transformer v1"
+    assert (
+        protocol["architecture"] == "aligned joint-history input graph transformer v2"
+    )
+    assert protocol["pre_attention_layer_norm"] is True
+    assert protocol["independent_input_and_bias_time_encoding"] is True
+    assert protocol["relation_node_dim"] == 16
     assert protocol["allow_future_x"] is False and protocol["graph_layers"] == 1

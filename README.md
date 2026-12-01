@@ -352,12 +352,12 @@ COMPARE=1 BATCH_SIZE=16 bash scripts/run_voronoi_star_query_fusion.sh hipatch mi
 
 同构外生插件消融（t-PatchGNN / Hi-Patch / mTAND + cross-attention）：见 [运行与接口说明](docs/HOMOGENEOUS_PLUGIN_zh.md)。
 
-输入端轻量图 Transformer（`input_graph`）：单层历史 X → 历史 Y 聚合，隐藏维度 32、2 头、标量残差，随后进入原 backbone；不使用密度或星形邻域。见 [算法与运行说明](docs/INPUT_GRAPH_zh.md)。
+输入端轻量图 Transformer（`input_graph` v2）：历史 X/Y 因果注意力聚合，仅对历史 Y 做标量残差增强，随后进入原 backbone。隐藏维度 32、4 头、每头变量关系维度 16、LayerNorm、独立输入/关系时间编码与完整模型对齐，并共用注意力分数实现；不使用密度或星形邻域。见 [算法与运行说明](docs/INPUT_GRAPH_zh.md)。
 
 ```bash
 COMPARE=1 BATCH_SIZE=32 bash scripts/run_input_graph_query_fusion.sh all all --device cuda:1
 ```
 
-上述命令运行 3 个 backbone × 5 个数据集 × original/input_graph，共 30 次；双方统一 HistExo 信息范围与 Y-only 监督。original 使用历史 X+Y 编码，插件结构保持原样。去掉 `COMPARE=1` 只跑 15 次插件实验。
+上述命令运行 3 个 backbone × 5 个数据集 × original/input_graph，共 30 次；双方统一 HistExo 信息范围与 Y-only 监督。original 使用历史 X+Y 编码。去掉 `COMPARE=1` 只跑 15 次插件实验。v2 插件需重新训练，旧版权重及指标应单独保留。
 
 `original` 现采用内生变量预测损失，与插件任务一致；旧全变量监督结果需重新训练。详见 [公平对照说明](docs/ORIGINAL_BACKBONES_ENDOGENOUS_EVAL_zh.md)。

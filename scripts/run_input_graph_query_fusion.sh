@@ -5,7 +5,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/query_fusion_device.sh"
 if [[ "${1:-}" == --help || "${1:-}" == -h ]]; then
   printf '%s\n' \
     'Usage: bash scripts/run_input_graph_query_fusion.sh [all|tpatchgnn|hipatch|mtand] [all|activity|mimic|physionet|ushcn|dist] [--device cuda:1]' \
-    'Defaults: all all; one layer, hidden 32, two heads, historical X -> historical Y.' \
+    'Defaults: all all; hidden 32, four heads; causal historical X/Y sources, scalar Y-only writeback.' \
     'COMPARE=1 runs original and input_graph: identical HistExo availability and Y-only supervision.' \
     'Optional: BATCH_SIZE (default 32), TPATCH_DATA_ROOT, DIST_DATA_PATH, RUN_DIR, PYTHON, DRY_RUN=1.'
   exit 0

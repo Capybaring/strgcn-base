@@ -14,7 +14,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 VARIANTS = {
-    "input_graph": dict(fusion_mode="input_graph", plugin_hidden=32, plugin_heads=2),
+    "input_graph": dict(fusion_mode="input_graph", plugin_hidden=32, plugin_heads=4),
     "vorodgt": dict(
         fusion_mode="v1", x_encoder="vorodgt", allow_future_x=True, x_layers=2
     ),
