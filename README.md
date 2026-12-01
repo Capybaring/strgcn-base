@@ -5,8 +5,10 @@
 
 `JointGraphTransformer` combines content, time and variable relations in one
 graph attention operation. It encodes historical X/Y observations only, uses
-no future-X inputs or future-Y graph tokens, and defaults to one configurable
-joint layer. See the [model equations and run guide (中文)](docs/JOINT_GRAPH_TRANSFORMER_zh.md).
+no future-X inputs or future-Y graph tokens. The v2 model uses one configurable
+joint encoder layer followed by a target-time/variable query cross-attention
+decoder and a per-target MLP, with no mean pooling or global skip mixing.
+See the [model equations and run guide (中文)](docs/JOINT_GRAPH_TRANSFORMER_zh.md).
 
 ```bash
 BATCH_SIZE=32 bash scripts/run_joint_graph_transformer.sh all --device cuda:1

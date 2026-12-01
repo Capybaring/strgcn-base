@@ -1,11 +1,15 @@
-"""Joint time/variable observation encoder followed by a forecast MLP.
+"""Joint historical graph encoder with target-query cross-attention decoding.
 
 Forecast target rows remain in the batch for loss alignment, but never become
-encoder nodes, keys, values, or learned prediction tokens.
+historical encoder nodes or decoder keys/values. Only target time/variable
+coordinates initialize decoder queries; future X/Y values are never inputs.
 """
+
+import math
 
 import torch
 from torch import nn
+from torch.utils.checkpoint import checkpoint
 
 from .ExEnGraphTransformer import GraphAttentionLayer
 from .STRGCNDirect import joint_sparse_plan, time_features
@@ -28,17 +32,76 @@ class JointObservationLayer(GraphAttentionLayer):
         return torch.where(valid.unsqueeze(-1), out, 0)
 
 
-def prefix_mean(features, times, target_times):
-    """Mean of all features at time <= target time, preserving autograd.
+class TargetQueryDecoder(GraphAttentionLayer):
+    """Pre-LN multi-head cross-attention, followed by the residual FFN.
 
-    Inputs must be sorted by physical time. Empty prefixes return zero and a
-    false availability flag. No target-by-observation attention is computed.
+    Reuses the graph layer's projections, SDPA/reference kernel, precision,
+    checkpoint and FFN implementation. No graph biases or target-to-target
+    attention are introduced. Keys/values are finalized historical states.
     """
-    count = torch.searchsorted(
-        times.contiguous(), target_times.contiguous(), right=True
-    )
-    sums = torch.cat([features.new_zeros(1, features.shape[-1]), features.cumsum(0)])
-    return sums[count] / count.clamp_min(1)[:, None], count > 0
+
+    def __init__(self, dim, node_dim, num_vars, dropout, use_bias, use_norm, **kwargs):
+        super().__init__(
+            dim,
+            node_dim,
+            num_vars,
+            dropout,
+            use_bias,
+            use_norm,
+            relations=(2,),
+            use_time_bias=False,
+            use_variable_bias=False,
+            **kwargs,
+        )
+        self.norm_history = nn.LayerNorm(dim) if use_norm else nn.Identity()
+
+    def forward(self, queries, history, times, target_times, chunk_size):
+        order = torch.argsort(times, dim=-1, stable=True)
+        history = history.gather(1, order[..., None].expand_as(history))
+        times = times.gather(1, order)
+        degrees = torch.searchsorted(
+            times.contiguous(),
+            target_times.contiguous(),
+            right=True,
+        )
+        q = self._heads(self.q_proj[0](self.norm_attention(queries)))
+        q = q / math.sqrt(self.head_dim)
+        memory = self.norm_history(history)
+        k = self._heads(self.k_proj[0](memory))
+        v = self._heads(self.v_proj[0](memory))
+        messages = []
+        for start in range(0, queries.shape[1], chunk_size):
+            stop = start + chunk_size
+            degree = degrees[:, start:stop]
+            if history.shape[1]:
+
+                def attend(q, k, v, degree=degree):
+                    return self._attend(q, k, v, degree)
+
+                args = (q[:, :, start:stop], k, v)
+                if (
+                    self.checkpoint_attention
+                    and self.training
+                    and torch.is_grad_enabled()
+                ):
+                    message = checkpoint(attend, *args, use_reentrant=False)
+                else:
+                    message = attend(*args)
+                message = message.transpose(1, 2).reshape(
+                    queries.shape[0],
+                    degree.shape[1],
+                    -1,
+                )
+                message = self.out_proj[0](message)
+                # An empty causal prefix must not receive the output bias.
+                message = torch.where(degree[..., None] > 0, message, 0)
+            else:
+                message = torch.zeros_like(queries[:, start:stop])
+                message = message + (q.sum() + k.sum() + v.sum()) * 0
+            messages.append(message)
+        message = torch.cat(messages, 1) if messages else torch.zeros_like(queries)
+        out = queries + self.dropout(message)
+        return out + self.dropout(self.ffn(self.norm_ffn(out)))
 
 
 class JointGraphTransformer(nn.Module):
@@ -85,6 +148,7 @@ class JointGraphTransformer(nn.Module):
         self.encoder = nn.Linear(1, hid_dim, bias=use_bias)
         self.variable = nn.Embedding(self.num_vars, hid_dim)
         self.time_embedding = TimeEmbedding(hid_dim, time_embedding_type)
+        self.query_time_embedding = TimeEmbedding(hid_dim, time_embedding_type)
         self.layers = nn.ModuleList(
             [
                 JointObservationLayer(
@@ -109,28 +173,47 @@ class JointGraphTransformer(nn.Module):
                 for _ in range(n_layer)
             ]
         )
-        self.skip_mix = nn.Parameter(torch.tensor(0.5))
-        # Global and same-variable causal means, target time/identity, and two
-        # availability flags. This is a pointwise forecast head, not attention.
+        self.query_decoder = TargetQueryDecoder(
+            hid_dim,
+            node_dim,
+            self.num_vars,
+            dropout,
+            use_bias,
+            use_norm,
+            num_heads=num_heads,
+            ffn_multiplier=ffn_multiplier,
+            attention_backend=attention_backend,
+            attention_dtype=attention_dtype,
+            attention_dropout=attention_dropout,
+            checkpoint_attention=checkpoint_attention,
+        )
         self.readout = nn.Sequential(
-            nn.Linear(4 * hid_dim + 2, hid_dim, bias=use_bias),
+            nn.Linear(hid_dim, hid_dim, bias=use_bias),
             nn.SiLU(),
             nn.Linear(hid_dim, 1, bias=use_bias),
         )
 
     def protocol(self):
         return {
-            "architecture": "joint observation Graph Transformer v1",
+            "architecture": "joint observation Graph Transformer v2 query decoder",
             "encoder_nodes": "historical X/Y observations only; no forecast tokens",
             "relations": "all variable pairs with source_time <= receiver_time",
             "joint_time_variable_attention": True,
-            "total_layers": len(self.layers),
+            "total_layers": len(self.layers) + 1,
+            "encoder_layers": len(self.layers),
+            "decoder_layers": 1,
             "num_heads": self.layers[0].num_heads,
             "use_time_bias": self.layers[0].use_time_bias,
             "use_variable_bias": self.layers[0].use_variable_bias,
             "bias_implementation": "augmented_QK",
             "forecast_queries_in_encoder": False,
-            "readout": "causal global/own-variable means + target time/ID -> MLP",
+            "forecast_queries_in_decoder": True,
+            "query_initialization": "separate target-time embedding + shared variable embedding",
+            "decoder": "pre-LN cross-attention Q=targets, K/V=encoded historical observations; residual + FFN residual",
+            "decoder_relations": "historical source_time <= target_time; no target-to-target attention",
+            "readout": "per-target Linear(d,d) -> SiLU -> Linear(d,1)",
+            "mean_pooling": False,
+            "global_skip_mix": False,
             "future_x": "never used, even when present in the raw batch",
             "density": False,
             "rolling_windows": False,
@@ -155,39 +238,25 @@ class JointGraphTransformer(nn.Module):
                 self.receiver_chunk_size,
                 sparse_plan=plan,
             )
-        return self.skip_mix * h + (1 - self.skip_mix) * h0
+        return h
 
     def forecast_from_observations(self, h, times, ids, target_times, target_ids):
-        order = torch.argsort(times, stable=True)
-        h, times, ids = h[order], times[order], ids[order]
-        global_mean, global_available = prefix_mean(h, times, target_times)
-        own_mean = torch.zeros_like(global_mean)
-        own_available = torch.zeros_like(global_available)
-        for variable in torch.unique(target_ids):
-            positions = torch.where(target_ids == variable)[0]
-            selected = ids == variable
-            mean, available = prefix_mean(
-                h[selected], times[selected], target_times[positions]
-            )
-            own_mean = own_mean.index_copy(0, positions, mean)
-            own_available[positions] = available
+        # Source variable identities already participate in historical encoding.
+        # Decoder queries use only desired output time/variable coordinates.
         target_time = time_features(
-            self.time_embedding,
+            self.query_time_embedding,
             target_times[None],
             torch.ones_like(target_times[None], dtype=torch.bool),
         )[0]
-        features = torch.cat(
-            [
-                global_mean,
-                own_mean,
-                target_time,
-                self.variable(target_ids),
-                global_available[:, None].to(h.dtype),
-                own_available[:, None].to(h.dtype),
-            ],
-            -1,
-        )
-        return self.readout(features).squeeze(-1)
+        queries = target_time + self.variable(target_ids)
+        decoded = self.query_decoder(
+            queries[None],
+            h[None],
+            times[None],
+            target_times[None],
+            self.receiver_chunk_size,
+        )[0]
+        return self.readout(decoded).squeeze(-1)
 
     def forward(
         self,

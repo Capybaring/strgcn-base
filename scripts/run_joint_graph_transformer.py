@@ -26,7 +26,12 @@ def main():
     parser.add_argument(
         "--datasets", nargs="+", choices=DATASETS, default=list(DATASETS)
     )
-    parser.add_argument("--layers", type=int, default=1)
+    parser.add_argument(
+        "--layers",
+        type=int,
+        default=1,
+        help="Historical graph encoder layers; one query decoder follows",
+    )
     parser.add_argument("--epochs", type=int, default=30)
     parser.add_argument("--batch-size", type=int)
     parser.add_argument("--seed", type=int, default=3407)
@@ -49,6 +54,8 @@ def main():
     out.mkdir(parents=True, exist_ok=False)
     manifest = {
         "model": "JointGraphTransformer",
+        "architecture_version": "query_decoder_v2",
+        "decoder_layers": 1,
         "future_exogenous": False,
         "arguments": {
             k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()

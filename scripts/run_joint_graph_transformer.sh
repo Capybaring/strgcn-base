@@ -5,7 +5,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/query_fusion_device.sh"
 if [[ "${1:-}" == --help || "${1:-}" == -h ]]; then
   printf '%s\n' \
     'Usage: bash scripts/run_joint_graph_transformer.sh [all|records|activity|mimic|physionet|ushcn|dist] [--device cuda:1]' \
-    'Default: all five datasets; one joint attention layer; no future X or forecast nodes in the encoder.' \
+    'Default: all five datasets; one graph encoder layer plus one target-query decoder; historical X/Y only.' \
     'Optional: LAYERS=1 BATCH_SIZE=32 EPOCHS=30 PYTHON TPATCH_DATA_ROOT DIST_DATA_PATH RUN_DIR DRY_RUN=1 NO_EXOGENOUS=1.'
   exit 0
 fi
@@ -28,5 +28,5 @@ command=("${PYTHON:-python}" -u scripts/run_joint_graph_transformer.py
   --dist-data "${DIST_DATA_PATH:-./data/processed/DIST.npz}" --stream-logs)
 if [[ "${DRY_RUN:-0}" == 1 ]]; then command+=(--plan-only); fi
 if [[ "${NO_EXOGENOUS:-0}" == 1 ]]; then command+=(--no-exogenous); fi
-printf 'JointGraphTransformer: %s datasets; %s layer(s); historical X+Y only; output %s\n' "${#datasets[@]}" "${LAYERS:-1}" "$output"
+printf 'JointGraphTransformer v2: %s datasets; %s encoder layer(s) + one query decoder; historical X+Y only; output %s\n' "${#datasets[@]}" "${LAYERS:-1}" "$output"
 exec "${command[@]}"

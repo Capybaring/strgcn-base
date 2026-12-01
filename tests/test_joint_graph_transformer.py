@@ -16,7 +16,6 @@ from test_exen_processed import archive as processed_archive
 from test_tpatch_records import make_data
 
 from models import JointGraphTransformer
-from models.STRGCN.JointGraphTransformer import prefix_mean
 from models.STRGCN.STRGCNDirect import joint_sparse_plan, time_features
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -165,19 +164,91 @@ def test_permutation_padding_batching_and_empty_history():
         assert torch.isfinite(m(**empty)).all()
 
 
-def test_prefix_mean_time_boundaries_duplicates_and_gradient():
-    features = torch.tensor([[1.0, 3.0], [3.0, 5.0], [8.0, 10.0]], requires_grad=True)
-    times = torch.tensor([1.0, 1.0, 3.0])
-    targets = torch.tensor([0.0, 1.0, 2.0, 3.0])
-    actual, available = prefix_mean(features, times, targets)
-    torch.testing.assert_close(
-        actual, torch.tensor([[0.0, 0.0], [2.0, 4.0], [2.0, 4.0], [4.0, 6.0]])
+@pytest.mark.parametrize("chunk", [1, 64])
+def test_query_decoder_equals_dense_cross_attention_and_two_residuals(chunk):
+    decoder = model().query_decoder.eval()
+    queries = torch.randn(1, 4, 8)
+    history = torch.randn(1, 4, 8)
+    times = torch.tensor([[2.0, 0.0, 1.0, 2.0]])
+    targets = torch.tensor([[0.0, 1.0, 2.0, -1.0]])
+    nq, nh = decoder.norm_attention(queries), decoder.norm_history(history)
+    q = decoder._heads(decoder.q_proj[0](nq))
+    k = decoder._heads(decoder.k_proj[0](nh))
+    v = decoder._heads(decoder.v_proj[0](nh))
+    logits = (q @ k.transpose(-1, -2)) / math.sqrt(decoder.head_dim)
+    mask = times[:, None, None, :] <= targets[:, None, :, None]
+    logits = logits.masked_fill(~mask, -torch.inf)
+    logits = torch.where(mask.any(-1, keepdim=True), logits, 0.0)
+    weights = torch.where(mask, logits.softmax(-1), 0.0)
+    message = (weights @ v).transpose(1, 2).reshape_as(queries)
+    # Exercise explicit output-bias suppression for empty causal prefixes.
+    decoder.out_proj[0].bias.data.fill_(5.0)
+    message = decoder.out_proj[0](message)
+    message = torch.where(mask[:, 0].any(-1)[..., None], message, 0.0)
+    expected = queries + message
+    expected = expected + decoder.ffn(decoder.norm_ffn(expected))
+    actual = decoder(queries, history, times, targets, chunk)
+    torch.testing.assert_close(actual, expected, atol=2e-6, rtol=2e-5)
+    empty = decoder(queries, history[:, :0], times[:, :0], targets, chunk)
+    torch.testing.assert_close(empty, queries + decoder.ffn(decoder.norm_ffn(queries)))
+
+
+def test_decoder_reads_final_history_and_metadata_queries_without_global_mix():
+    m = model().eval()
+    inputs = batch()
+    captured = []
+    hook = m.query_decoder.register_forward_pre_hook(
+        lambda _, args: captured.append(args)
     )
-    assert available.tolist() == [False, True, True, True]
-    actual.sum().backward()
-    assert (features.grad > 0).all()
-    empty, available = prefix_mean(features[:0], times[:0], targets)
-    assert (empty == 0).all() and not available.any()
+    m(**inputs)
+    hook.remove()
+    assert not hasattr(m, "skip_mix")
+    assert m.readout[0].in_features == m.hid_dim
+    assert m.protocol()["mean_pooling"] is False
+    assert m.protocol()["global_skip_mix"] is False
+    source = torch.tensor([0, 1, 2, 3])
+    target = torch.tensor([4, 6])
+    values, times, ids, roles = (
+        inputs[key][:, source]
+        for key in (
+            "batch_value",
+            "batch_timestamp",
+            "batch_var_idx",
+            "batch_node_type",
+        )
+    )
+    expected_history = m.encode_observations(values, times, ids, roles)
+    torch.testing.assert_close(captured[0][1], expected_history)
+    target_times = inputs["batch_timestamp"][:, target]
+    target_ids = inputs["batch_var_idx"][:, target]
+    expected_queries = time_features(
+        m.query_time_embedding,
+        target_times,
+        torch.ones_like(target_times, dtype=torch.bool),
+    ) + m.variable(target_ids)
+    torch.testing.assert_close(captured[0][0], expected_queries)
+    assert m.query_time_embedding is not m.time_embedding
+
+
+def test_target_queries_are_independent_and_decoder_masks_later_history():
+    decoder = model().query_decoder.eval()
+    queries = torch.randn(1, 3, 8, requires_grad=True)
+    history = torch.randn(1, 4, 8)
+    times = torch.tensor([[0.0, 1.0, 2.0, 3.0]])
+    targets = torch.tensor([[1.0, 3.0, 4.0]])
+    before = decoder(queries, history, times, targets, 2)
+    before[:, 0].square().sum().backward()
+    assert queries.grad[:, 0].abs().sum() > 0
+    assert (queries.grad[:, 1:] == 0).all()
+    later = history.clone()
+    later[:, 2:] += torch.randn_like(later[:, 2:]) * 100.0
+    torch.testing.assert_close(
+        decoder(queries, later, times, targets, 2)[:, 0], before[:, 0]
+    )
+    # Adding/removing forecast requests never changes the other outputs.
+    chosen = torch.tensor([2, 0])
+    actual = decoder(queries[:, chosen], history, times, targets[:, chosen], 1)
+    torch.testing.assert_close(actual, before[:, chosen], atol=2e-6, rtol=2e-5)
 
 
 def test_all_configs_use_one_joint_layer_and_no_future_x():
@@ -282,7 +353,12 @@ def test_all_five_datasets_train_and_export_history_only_protocol(tmp_path):
         assert protocol["known_future_exogenous_var_ids"] == []
         assert protocol["forecast_inputs"] == "Y_history_and_X_history"
         assert protocol["graph_operator"]["forecast_queries_in_encoder"] is False
-        assert protocol["graph_operator"]["total_layers"] == 1
+        graph = protocol["graph_operator"]
+        assert graph["encoder_layers"] == 1 and graph["decoder_layers"] == 1
+        assert (
+            graph["total_layers"] == 2 and graph["forecast_queries_in_decoder"] is True
+        )
+        assert graph["mean_pooling"] is False and graph["global_skip_mix"] is False
         mask = np.load(results / "test_y_mask.npy").astype(bool)
         ids = np.load(results / "test_var_idx.npy")[mask]
         assert set(ids.tolist()) <= set(protocol["target_ids"])
@@ -331,6 +407,7 @@ def test_processed_dag_cli_forces_history_only_even_with_copied_config(
     assert p["forecast_inputs"] == (
         "Y_history_only" if no_exogenous else "Y_history_and_X_history"
     )
-    assert p["graph_operator"]["total_layers"] == 1
+    assert p["graph_operator"]["encoder_layers"] == 1
+    assert p["graph_operator"]["decoder_layers"] == 1
     metrics = json.loads((tmp_path / "result/metrics.json").read_text())
     assert np.isfinite(metrics["test"]["mse_norm"])
