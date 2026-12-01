@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+"""Historical-only joint observation Graph Transformer forecast experiments."""
+
+import argparse
+import csv
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+DATASETS = ("activity", "mimic", "physionet", "ushcn", "dist")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--data-root", type=Path, default=ROOT / "data/tpatch-data")
+    parser.add_argument(
+        "--dist-data", type=Path, default=ROOT / "data/processed/DIST.npz"
+    )
+    parser.add_argument(
+        "--datasets", nargs="+", choices=DATASETS, default=list(DATASETS)
+    )
+    parser.add_argument("--layers", type=int, default=1)
+    parser.add_argument("--epochs", type=int, default=30)
+    parser.add_argument("--batch-size", type=int)
+    parser.add_argument("--seed", type=int, default=3407)
+    parser.add_argument("--device", default="cpu")
+    parser.add_argument("--no-exogenous", action="store_true")
+    parser.add_argument("--plan-only", action="store_true")
+    parser.add_argument("--small-model", action="store_true")
+    parser.add_argument("--max-samples-per-split", type=int)
+    parser.add_argument("--stream-logs", action="store_true")
+    args = parser.parse_args()
+    if (
+        args.layers < 1
+        or args.epochs < 1
+        or (args.batch_size is not None and args.batch_size < 1)
+    ):
+        parser.error("Layers, epochs and batch size must be positive")
+    if args.max_samples_per_split is not None and args.max_samples_per_split < 1:
+        parser.error("Sample limit must be positive")
+    out = args.output.resolve()
+    out.mkdir(parents=True, exist_ok=False)
+    manifest = {
+        "model": "JointGraphTransformer",
+        "future_exogenous": False,
+        "arguments": {
+            k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()
+        },
+        "commit": subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
+        ).strip(),
+        "diagnostic": bool(
+            args.small_model or args.max_samples_per_split or args.epochs < 30
+        ),
+    }
+    (out / "manifest.json").write_text(json.dumps(manifest, indent=2))
+    rows = []
+    for dataset in args.datasets:
+        folder = (
+            "processed/DIST.yaml" if dataset == "dist" else f"tpatch/{dataset}.yaml"
+        )
+        config = yaml.safe_load(
+            (ROOT / "config/JointGraphTransformer" / folder).read_text()
+        )
+        config["global_config"][
+            "exen_data_path" if dataset == "dist" else "tpatch_data_root"
+        ] = str(
+            args.dist_data.resolve() if dataset == "dist" else args.data_root.resolve()
+        )
+        dp = config["data_config"]["dataset_params"]
+        dp.update(
+            known_future_exogenous_var_ids=[], use_exogenous=not args.no_exogenous
+        )
+        processor = config["data_config"]["data_processor_params"]
+        if dataset != "dist":
+            processor["data_root"] = str(args.data_root.resolve())
+        if args.max_samples_per_split is not None:
+            processor[
+                "max_windows_per_split"
+                if dataset == "dist"
+                else "max_samples_per_split"
+            ] = args.max_samples_per_split
+        params = config["model_config"]["model_params"]
+        params["n_layer"] = args.layers
+        if args.small_model:
+            params.update(hid_dim=8, node_dim=4, num_heads=2, dropout=0.0)
+        config["train_config"]["random_seed"] = args.seed
+        config["train_config"]["trainer_params"]["max_epoch_num"] = args.epochs
+        if args.batch_size is not None:
+            config["train_config"]["batch_size"] = args.batch_size
+        run = out / dataset
+        run.mkdir()
+        path = run / "config.yaml"
+        path.write_text(yaml.safe_dump(config, sort_keys=False))
+        if args.plan_only:
+            continue
+        command = [
+            sys.executable,
+            "-u",
+            "main.py",
+            "--config_path",
+            str(path),
+            "--device",
+            args.device,
+            "--model_save_dir_path",
+            str(run / "checkpoints"),
+            "--result_save_dir_path",
+            str(run / "results"),
+        ]
+        started = time.perf_counter()
+        with (
+            (run / "run.log").open("w") as log,
+            subprocess.Popen(
+                command,
+                cwd=ROOT,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+                env={**os.environ, "OMP_NUM_THREADS": "1", "MKL_NUM_THREADS": "1"},
+            ) as process,
+        ):
+            for line in process.stdout:
+                log.write(line)
+                log.flush()
+                if args.stream_logs:
+                    print(line, end="", flush=True)
+            code = process.wait()
+        row = {
+            "dataset": dataset,
+            "seed": args.seed,
+            "layers": args.layers,
+            "exit_code": code,
+            "wall_seconds": time.perf_counter() - started,
+        }
+        if code == 0:
+            metrics = json.loads((run / "results/metrics.json").read_text())
+            row.update(
+                mse=metrics["test"]["mse"],
+                mae=metrics["test"]["mae"],
+                parameters=metrics.get("parameter_count"),
+                epochs=len(metrics["training_history"]),
+            )
+        rows.append(row)
+        (out / "summary.json").write_text(json.dumps(rows, indent=2))
+        print(json.dumps(row), flush=True)
+    if rows:
+        with (out / "summary.csv").open("w") as stream:
+            writer = csv.DictWriter(
+                stream,
+                fieldnames=[
+                    "dataset",
+                    "seed",
+                    "layers",
+                    "exit_code",
+                    "wall_seconds",
+                    "mse",
+                    "mae",
+                    "parameters",
+                    "epochs",
+                ],
+            )
+            writer.writeheader()
+            writer.writerows(rows)
+    return int(any(row["exit_code"] for row in rows))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

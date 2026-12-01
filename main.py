@@ -71,6 +71,11 @@ def main(args):
     train_config = config_all["train_config"]
     model_config = config_all["model_config"]
     data_config = config_all["data_config"]
+    if model_config['model_name'] == 'JointGraphTransformer':
+        # This architecture always forecasts from historical X/Y only, even
+        # when a copied dataset configuration enables known future covariates.
+        data_config['dataset_params'] = dict(
+            data_config.get('dataset_params', {}), known_future_exogenous_var_ids=[])
     profile_steps = getattr(args, 'profile_steps', 0)
     if profile_steps < 0:
         raise ValueError('--profile-steps must be nonnegative')
@@ -114,8 +119,8 @@ def main(args):
             (3, params.get('within_exogenous', True)), (4, params.get('within_endogenous', True)))
             if enabled and params.get('n_variable_layer', 0) > 0]
     if getattr(args,'attention_dtype',None) is not None:
-        if model_config['model_name']!='ExEnGraphTransformer':
-            raise ValueError('--attention-dtype requires ExEnGraphTransformer')
+        if model_config['model_name'] not in ('ExEnGraphTransformer', 'JointGraphTransformer'):
+            raise ValueError('--attention-dtype requires a supported Graph Transformer')
         model_config['model_params']['attention_dtype']=args.attention_dtype
     if getattr(args, 'no_exogenous', False):
         if data_config['dataset_name'] not in ('ExEnProcessedDataset', 'TPatchRecordDataset', 'TPatchFusionDataset', 'QueryFusionDataset', 'MTANQueryDataset'):
@@ -207,7 +212,7 @@ def main(args):
             seen_data = train_data
         # t-PatchGNN uses seen records; existing DAG protocols retain train-only fitting.
         scaler.fit(seen_data if scaler_name == 'TPatchInputScaler' else (
-            train_data if model_config['model_name'] in ('ExEn', 'STRGCNDirect', 'ExEnAligned', 'ExEnGraphTransformer') else seen_data))
+            train_data if model_config['model_name'] in ('ExEn', 'STRGCNDirect', 'ExEnAligned', 'ExEnGraphTransformer', 'JointGraphTransformer') else seen_data))
         # save scaler
         scaler.save(os.path.join(model_save_dir_path, "scaler"))
 
@@ -392,7 +397,7 @@ def main(args):
         # save y_pred, y_true to self.result_save_dir/y_pred.npy, y_true.npy
         np.save(os.path.join(result_save_dir_path, "test_y_pred.npy"), y_pred)
         np.save(os.path.join(result_save_dir_path, "test_y_true.npy"), y_true)
-        if model_config["model_name"] in ("ExEn", "STRGCNDirect", "ExEnAligned", "ExEnGraphTransformer", "TPatchGNNFusion", "HiPatchFusion", "TPatchQueryFusion", "HiPatchQueryFusion", "MTANQueryFusion"):
+        if model_config["model_name"] in ("ExEn", "STRGCNDirect", "ExEnAligned", "ExEnGraphTransformer", "JointGraphTransformer", "TPatchGNNFusion", "HiPatchFusion", "TPatchQueryFusion", "HiPatchQueryFusion", "MTANQueryFusion"):
             np.save(os.path.join(result_save_dir_path, "test_y_mask.npy"), trainer.last_eval_mask)
             np.save(os.path.join(result_save_dir_path, "test_var_idx.npy"), trainer.last_eval_var_idx)
         if evaluation_scaler is not None:
@@ -409,7 +414,8 @@ def main(args):
                         np.asarray([w[3] for w in packet['windows']]))
             relation_scopes = dict(STRGCNDirect='all_known_variables_to_all_receivers_causal',
                                    ExEn='role_constrained_exen', ExEnAligned='role_constrained_exen_staged_aligned',
-                                   ExEnGraphTransformer='role_constrained_exen_staged_attention')
+                                   ExEnGraphTransformer='role_constrained_exen_staged_attention',
+                                   JointGraphTransformer='joint_causal_historical_observations_only')
             protocol = dict(model_name=model_config['model_name'],
                 relation_scope=relation_scopes.get(model_config['model_name'],model_config['model_name']),
                 reference='decisionintelligence/DAG@0758990',
@@ -457,6 +463,10 @@ def main(args):
                     within_endogenous=p.get('within_endogenous',True),
                     empty_neighborhood='residual_and_FFN',bias_implementation='augmented_QK',
                     parameter_count=sum(param.numel() for param in model.parameters()))
+            if model_config['model_name'] == 'JointGraphTransformer':
+                protocol['graph_operator'] = model.protocol()
+                protocol['known_future_exogenous_var_ids'] = []
+                protocol['forecast_inputs'] = ('Y_history_and_X_history' if train_dataset.use_exogenous else 'Y_history_only')
             with open(os.path.join(result_save_dir_path, 'evaluation_protocol.json'), 'w') as f:
                 json.dump(protocol, f, indent=2, ensure_ascii=False, allow_nan=False)
             standard_results = dict(best_validation=best_eval_result, test=test_result,
@@ -525,6 +535,10 @@ def main(args):
                     exogenous_var_ids=packet['role_exogenous_ids'],
                     known_future_exogenous_var_ids=[],
                 )
+            if model_config['model_name'] == 'JointGraphTransformer':
+                protocol['graph_operator'] = model.protocol()
+                protocol['known_future_exogenous_var_ids'] = []
+                protocol['forecast_inputs'] = ('Y_history_and_X_history' if train_dataset.use_exogenous else 'Y_history_only')
             if not is_record:
                 protocol.update(dataset=global_args['dataset_name'],
                     history_seconds=packet['history_seconds'],

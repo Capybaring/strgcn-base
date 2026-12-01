@@ -1,6 +1,17 @@
 
 # STRGCN
 
+### Joint Graph Transformer: historical-only complete network
+
+`JointGraphTransformer` combines content, time and variable relations in one
+graph attention operation. It encodes historical X/Y observations only, uses
+no future-X inputs or future-Y graph tokens, and defaults to one configurable
+joint layer. See the [model equations and run guide (中文)](docs/JOINT_GRAPH_TRANSFORMER_zh.md).
+
+```bash
+BATCH_SIZE=32 bash scripts/run_joint_graph_transformer.sh all --device cuda:1
+```
+
 ### VoroDGT: simplified absolute-density plugin
 
 The new `vorodgt` variant matches the simplified model diagram:
