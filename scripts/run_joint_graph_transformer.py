@@ -4,6 +4,7 @@
 import argparse
 import csv
 import json
+import math
 import os
 import subprocess
 import sys
@@ -37,6 +38,8 @@ def main():
     parser.add_argument("--seed", type=int, default=3407)
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--no-exogenous", action="store_true")
+    parser.add_argument("--revin", action="store_true", help="Historical masked mean/std RevIN")
+    parser.add_argument("--revin-eps", type=float, default=1e-5)
     parser.add_argument("--plan-only", action="store_true")
     parser.add_argument("--small-model", action="store_true")
     parser.add_argument("--max-samples-per-split", type=int)
@@ -50,6 +53,8 @@ def main():
         parser.error("Layers, epochs and batch size must be positive")
     if args.max_samples_per_split is not None and args.max_samples_per_split < 1:
         parser.error("Sample limit must be positive")
+    if not math.isfinite(args.revin_eps) or args.revin_eps <= 0:
+        parser.error("RevIN eps must be finite and positive")
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
     manifest = {
@@ -57,6 +62,7 @@ def main():
         "architecture_version": "query_decoder_v2",
         "decoder_layers": 1,
         "future_exogenous": False,
+        "revin": args.revin,
         "arguments": {
             k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()
         },
@@ -96,6 +102,7 @@ def main():
             ] = args.max_samples_per_split
         params = config["model_config"]["model_params"]
         params["n_layer"] = args.layers
+        params.update(use_revin=args.revin, revin_eps=args.revin_eps)
         if args.small_model:
             params.update(hid_dim=8, node_dim=4, num_heads=2, dropout=0.0)
         config["train_config"]["random_seed"] = args.seed
@@ -144,6 +151,7 @@ def main():
             "dataset": dataset,
             "seed": args.seed,
             "layers": args.layers,
+            "revin": args.revin,
             "exit_code": code,
             "wall_seconds": time.perf_counter() - started,
         }
@@ -166,6 +174,7 @@ def main():
                     "dataset",
                     "seed",
                     "layers",
+                    "revin",
                     "exit_code",
                     "wall_seconds",
                     "mse",

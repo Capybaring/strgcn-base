@@ -12,6 +12,7 @@ from torch import nn
 from torch.utils.checkpoint import checkpoint
 
 from .ExEnGraphTransformer import GraphAttentionLayer
+from .MaskedRevIN import MaskedRevIN
 from .STRGCNDirect import joint_sparse_plan, time_features
 from .TimeEmbedding import TimeEmbedding
 
@@ -130,6 +131,8 @@ class JointGraphTransformer(nn.Module):
         global_args=None,
         num_vars=None,
         exogenous_var_indices=None,
+        use_revin=False,
+        revin_eps=1e-5,
     ):
         super().__init__()
         if c_in != 1 or c_out != 1:
@@ -145,6 +148,8 @@ class JointGraphTransformer(nn.Module):
         if not self.num_vars:
             raise ValueError("Supply num_vars or global_args[num_of_vals]")
         self.hid_dim, self.receiver_chunk_size = hid_dim, receiver_chunk_size
+        self.use_revin = use_revin
+        self.revin = MaskedRevIN(self.num_vars, revin_eps)
         self.encoder = nn.Linear(1, hid_dim, bias=use_bias)
         self.variable = nn.Embedding(self.num_vars, hid_dim)
         self.time_embedding = TimeEmbedding(hid_dim, time_embedding_type)
@@ -217,6 +222,17 @@ class JointGraphTransformer(nn.Module):
             "future_x": "never used, even when present in the raw batch",
             "density": False,
             "rolling_windows": False,
+            "revin": {
+                "enabled": self.use_revin,
+                "method": "per-sample per-variable historical mean/std, no affine",
+                "eps": self.revin.eps,
+                "statistics": "valid historical X/Y only; detached; observation-weighted",
+                "missing_history": "mean=0, scale=1",
+                "single_observation": "observed mean, scale=1",
+                "inverse": "after MLP; corresponding target variable statistics",
+                "loss_scale": "same as input to model, after RevIN inverse",
+                "forecast_origin": "all targets at or after latest history when enabled",
+            },
         }
 
     def encode_observations(self, values, times, ids, roles):
@@ -306,12 +322,23 @@ class JointGraphTransformer(nn.Module):
         ids = torch.where(valid, batch_var_idx, 0).long()
         if not torch.isfinite(values).all() or not torch.isfinite(times).all():
             raise ValueError("Known values and valid timestamps must be finite")
+        if self.use_revin:
+            values, revin_stats = self.revin.normalize(values, ids, observed)
         output = torch.zeros_like(values)
         for b in range(len(values)):
             source = torch.where(observed[b])[0]
             destinations = torch.where(target[b])[0]
             if not len(destinations):
                 continue
+            if (
+                self.use_revin
+                and len(source)
+                and times[b, destinations].min() < times[b, source].max()
+            ):
+                raise ValueError(
+                    "Full-history RevIN requires forecast times at or after all "
+                    "historical observations; earlier queries need prefix statistics"
+                )
             if len(source):
                 encoded = self.encode_observations(
                     values[b, source][None],
@@ -329,4 +356,7 @@ class JointGraphTransformer(nn.Module):
                 ids[b, destinations],
             )
             output[b, destinations] = prediction
+        if self.use_revin:
+            output = self.revin.denormalize(output, ids, revin_stats)
+            output = torch.where(target, output, 0)
         return output[..., None]

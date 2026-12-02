@@ -99,8 +99,9 @@ def test_sdpa_reference_and_checkpoint_gradients(layers, chunk, embedding):
 
 
 @pytest.mark.parametrize("layers", [1, 3])
-def test_future_x_and_y_never_enter_encoder_or_affect_prediction(layers):
-    m = model(n_layer=layers).eval()
+@pytest.mark.parametrize("revin", [False, True])
+def test_future_x_and_y_never_enter_encoder_or_affect_prediction(layers, revin):
+    m = model(n_layer=layers, use_revin=revin).eval()
     inputs = batch()
     counts = []
     hook = m.encoder.register_forward_pre_hook(
@@ -148,8 +149,9 @@ def test_forecast_rows_cannot_change_historical_states_and_causality():
     torch.testing.assert_close(before[tt < 2.0], after[tt < 2.0])
 
 
-def test_permutation_padding_batching_and_empty_history():
-    m = model().eval()
+@pytest.mark.parametrize("revin", [False, True])
+def test_permutation_padding_batching_and_empty_history(revin):
+    m = model(use_revin=revin).eval()
     inputs = batch()
     expected = m(**inputs)
     order = torch.tensor([6, 3, 0, 7, 1, 5, 4, 2])
@@ -262,11 +264,13 @@ def test_all_configs_use_one_joint_layer_and_no_future_x():
         p = c["model_config"]["model_params"]
         assert c["model_config"]["model_name"] == "JointGraphTransformer"
         assert p["n_layer"] == 1
+        assert p["use_revin"] is False and p["revin_eps"] == 1e-5
         assert "n_cross_layer" not in p and "rolling_window_size" not in p
 
 
 @pytest.mark.parametrize("selection,count", [("all", 5), ("records", 4)])
-def test_launcher_selects_datasets_depth_device_and_batch(tmp_path, selection, count):
+@pytest.mark.parametrize("revin", [False, True])
+def test_launcher_selects_datasets_depth_device_and_batch(tmp_path, selection, count, revin):
     out = tmp_path / "plan"
     env = dict(
         os.environ,
@@ -276,6 +280,8 @@ def test_launcher_selects_datasets_depth_device_and_batch(tmp_path, selection, c
         LAYERS="2",
         BATCH_SIZE="32",
         NO_EXOGENOUS="1",
+        USE_REVIN=str(int(revin)),
+        REVIN_EPS="0.0002",
     )
     run = subprocess.run(
         [
@@ -297,6 +303,8 @@ def test_launcher_selects_datasets_depth_device_and_batch(tmp_path, selection, c
     for path in configs:
         c = yaml.safe_load(path.read_text())
         assert c["model_config"]["model_params"]["n_layer"] == 2
+        assert c["model_config"]["model_params"]["use_revin"] is revin
+        assert c["model_config"]["model_params"]["revin_eps"] == 0.0002
         assert c["train_config"]["batch_size"] == 32
         assert not c["data_config"]["dataset_params"]["use_exogenous"]
         assert (
@@ -305,9 +313,11 @@ def test_launcher_selects_datasets_depth_device_and_batch(tmp_path, selection, c
     manifest = json.loads((out / "manifest.json").read_text())
     assert manifest["arguments"]["device"] == "cuda:1"
     assert manifest["future_exogenous"] is False
+    assert manifest["revin"] is revin
 
 
-def test_all_five_datasets_train_and_export_history_only_protocol(tmp_path):
+@pytest.mark.parametrize("revin", [False, True])
+def test_all_five_datasets_train_and_export_history_only_protocol(tmp_path, revin):
     for dataset in ("activity", "mimic", "physionet", "ushcn"):
         make_data(tmp_path, dataset)
     path = tmp_path / "DIST.npz"
@@ -330,7 +340,7 @@ def test_all_five_datasets_train_and_export_history_only_protocol(tmp_path):
             "--small-model",
             "--max-samples-per-split",
             "1",
-        ],
+        ] + (["--revin"] if revin else []),
         check=False,
         cwd=ROOT,
         capture_output=True,
@@ -348,6 +358,7 @@ def test_all_five_datasets_train_and_export_history_only_protocol(tmp_path):
             and np.isfinite(row["mae"])
         )
         assert row["parameters"] > 0 and row["epochs"] == 1
+        assert row["revin"] is revin
         results = out / row["dataset"] / "results"
         protocol = json.loads((results / "evaluation_protocol.json").read_text())
         assert protocol["known_future_exogenous_var_ids"] == []
@@ -359,6 +370,7 @@ def test_all_five_datasets_train_and_export_history_only_protocol(tmp_path):
             graph["total_layers"] == 2 and graph["forecast_queries_in_decoder"] is True
         )
         assert graph["mean_pooling"] is False and graph["global_skip_mix"] is False
+        assert graph["revin"]["enabled"] is revin
         mask = np.load(results / "test_y_mask.npy").astype(bool)
         ids = np.load(results / "test_var_idx.npy")[mask]
         assert set(ids.tolist()) <= set(protocol["target_ids"])
@@ -377,7 +389,7 @@ def test_processed_dag_cli_forces_history_only_even_with_copied_config(
     c["data_config"]["data_processor_params"].update(
         history_len=7, forecast_len=3, target_names=["Y"]
     )
-    c["model_config"]["model_params"].update(hid_dim=8, node_dim=4, num_heads=2)
+    c["model_config"]["model_params"].update(hid_dim=8, node_dim=4, num_heads=2, use_revin=True)
     c["train_config"]["trainer_params"]["max_epoch_num"] = 1
     config = tmp_path / "config.yaml"
     config.write_text(yaml.safe_dump(c))
@@ -409,5 +421,47 @@ def test_processed_dag_cli_forces_history_only_even_with_copied_config(
     )
     assert p["graph_operator"]["encoder_layers"] == 1
     assert p["graph_operator"]["decoder_layers"] == 1
+    assert p["graph_operator"]["revin"]["enabled"] is True
     metrics = json.loads((tmp_path / "result/metrics.json").read_text())
     assert np.isfinite(metrics["test"]["mse_norm"])
+
+
+def test_revin_wraps_complete_network_and_inverse_precedes_loss():
+    plain = model().eval()
+    normalized = model(use_revin=True).eval()
+    normalized.load_state_dict(plain.state_dict(), strict=True)
+    inputs = batch()
+    observed = inputs['batch_pad_mask'].bool() & (inputs['batch_node_type'] < 2)
+    ids = inputs['batch_var_idx'].long()
+    clean, stats = normalized.revin.normalize(inputs['batch_value'], ids, observed)
+    expected = plain(**dict(inputs, batch_value=clean)).squeeze(-1)
+    expected = normalized.revin.denormalize(expected, ids, stats)
+    expected = torch.where(inputs['batch_pred_mask'].bool(), expected, 0)
+    torch.testing.assert_close(normalized(**inputs).squeeze(-1), expected)
+    # A normalized zero forecast must restore the historical target-variable mean.
+    with torch.no_grad():
+        normalized.readout[-1].weight.zero_()
+        normalized.readout[-1].bias.zero_()
+    output = normalized(**inputs).squeeze(-1)
+    torch.testing.assert_close(output[:, [4, 6]], torch.full((1, 2), 2.5))
+    assert (output[:, [0, 1, 2, 3, 5, 7]] == 0).all()
+
+
+def test_revin_keeps_samples_independent_and_rejects_prefix_leakage():
+    m = model(use_revin=True).eval()
+    inputs = batch()
+    combined = {k: v.repeat(2, 1) for k, v in inputs.items()}
+    combined['batch_value'][1, :4] *= 20
+    expected = torch.cat([m(**inputs), m(**{k: v[1:] for k, v in combined.items()})])
+    torch.testing.assert_close(m(**combined), expected)
+    inputs['batch_timestamp'][:, 4] = 1.0
+    with pytest.raises(ValueError, match='prefix statistics'):
+        m(**inputs)
+
+
+def test_revin_disabled_is_checkpoint_and_prediction_compatible():
+    old = model().eval()
+    explicit = model(use_revin=False).eval()
+    assert old.state_dict().keys() == explicit.state_dict().keys()
+    explicit.load_state_dict(old.state_dict(), strict=True)
+    torch.testing.assert_close(old(**batch()), explicit(**batch()), rtol=0, atol=0)

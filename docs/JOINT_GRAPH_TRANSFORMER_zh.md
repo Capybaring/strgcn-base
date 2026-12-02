@@ -132,6 +132,49 @@ v2 改变了预测头维度并增加查询解码参数，与 v1 均值版本的�
 
 ## 运行
 
+### 可选 RevIN
+
+完整模型支持不带可学习仿射参数的均值—标准差 RevIN，默认关闭。
+它与隐藏特征上的 LayerNorm 独立，通过 `USE_REVIN=1` 开启：
+
+```bash
+USE_REVIN=1 BATCH_SIZE=32 bash scripts/run_joint_graph_transformer.sh records --device cuda:0
+```
+
+将 `records` 换为 `all` 可运行全部五个数据集；`USE_REVIN=0` 运行原版对照。
+Python 入口使用 `--revin --revin-eps 1e-5`；直接运行 `main.py` 时，在
+`model_config.model_params` 中设置 `use_revin: true`、`revin_eps: 1.0e-5`。
+Shell 的 `REVIN_EPS` 也可调整数值稳定项，必须为有限正数。
+
+对每个样本、每个变量，以该变量的全部有效历史观测集合
+`H[b,c]` 计算均值与总体方差（按观测次数加权，不按时间长度加权）：
+
+```text
+mu[b,c]    = mean(x[i] for i in H[b,c])
+var[b,c]   = mean((x[i] - mu[b,c])**2 for i in H[b,c])
+scale[b,c] = sqrt(var[b,c] + eps)
+x_norm[i]  = (x[i] - mu[b,c_i]) / scale[b,c_i]
+y_hat[k]   = y_hat_norm[k] * scale[b,c_k] + mu[b,c_k]
+```
+
+没有历史观测的变量使用 `mu=0, scale=1`，只有一个观测的变量使用该观测为均值、
+`scale=1`；重复常数观测使用 `sqrt(eps)` 作为尺度。统计量停止梯度，按调用显式传递，
+不会跨样本、跨批次缓存，也不会借用其它变量的数值尺度。
+填充行、未来 X、未来 Y 都不参与统计量计算，时间与变量身份编码保持原输入。
+
+归一化在历史数值进入节点编码前执行；反归一化在逐目标 MLP 后执行，
+随后才交给现有训练器计算损失。因此损失和模型输出保持在原模型输入的尺度上；
+若数据管线另有训练集 scaler，指标的进一步逆变换仍由原评估流程处理。
+该模块没有可学习参数，关闭时旧 checkpoint 可以严格加载，旧版预测路径保持不变。
+配置、manifest、汇总 CSV/JSON 和 `evaluation_protocol.json` 均记录 RevIN 开关。
+
+这是固定历史窗口后的预测归一化：整个历史窗口共享统计量，因此开启后，
+早期历史节点的数值编码也会间接依赖窗口后段的历史统计量；
+不能再把这种编码解释为逐观测到达的在线因果表示。
+为避免对早于历史末端的目标泄漏信息，开启时要求所有目标时间不早于最新历史观测；
+否则明确报错，前缀查询任务需要单独设计前缀统计量。
+RevIN 是否改善精度需与关闭版本做相同训练条件下的实验对比。
+
 五个数据集，batch size 32，默认一层：
 
 ```bash
@@ -166,3 +209,7 @@ NO_EXOGENOUS=1 BATCH_SIZE=32 bash scripts/run_joint_graph_transformer.sh records
 未来 X/Y 值隔离、图编码节点数量、因果性、批次/置换/空历史、查询独立性、
 解码器与显式交叉注意力公式的一致性，以及五个数据集的一轮合成数据训练。
 这些运行检查验证实现和协议，不是正式精度实验。
+
+`tests/test_masked_revin.py` 以及完整模型中的 RevIN 测试另外检查逐样本/变量统计量、
+空历史/单点/常数的处理、逆变换、梯度与未来值隔离、开启/关闭的配置记录，
+并分别运行五个数据集的开启/关闭一轮合成数据训练。

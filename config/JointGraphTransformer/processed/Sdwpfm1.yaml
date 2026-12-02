@@ -33,6 +33,8 @@ model_config:
     num_heads: 4
     dropout: 0.1
     use_norm: true
+    use_revin: false
+    revin_eps: 1.0e-5
     time_embedding_type: rbf
     receiver_chunk_size: 256
     ffn_multiplier: 2

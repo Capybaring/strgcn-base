@@ -14,6 +14,15 @@ See the [model equations and run guide (中文)](docs/JOINT_GRAPH_TRANSFORMER_zh
 BATCH_SIZE=32 bash scripts/run_joint_graph_transformer.sh all --device cuda:1
 ```
 
+Optional historical masked mean/std RevIN (disabled by default):
+
+```bash
+USE_REVIN=1 BATCH_SIZE=32 bash scripts/run_joint_graph_transformer.sh all --device cuda:0
+```
+
+Statistics use each sample/variable's valid history only; predictions are
+denormalized after the MLP, before the existing loss and evaluation pipeline.
+
 ### VoroDGT: simplified absolute-density plugin
 
 The new `vorodgt` variant matches the simplified model diagram:
