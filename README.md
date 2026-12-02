@@ -5,9 +5,11 @@
 
 `JointGraphTransformer` combines content, time and variable relations in one
 graph attention operation. It encodes historical X/Y observations only, uses
-no future-X inputs or future-Y graph tokens. The v2 model uses one configurable
-joint encoder layer followed by a target-time/variable query cross-attention
-decoder and a per-target MLP, with no mean pooling or global skip mixing.
+no future-X inputs or future-Y graph tokens. The v3 model uses one configurable
+joint encoder layer, learned attention pooling into one token per observed
+variable, a target-time/variable query cross-attention decoder and a per-target
+MLP, with no mean pooling or global skip mixing. Set `MEMORY_LEVEL=observation`
+to retain the v2 decoder over all historical observation states.
 See the [model equations and run guide (中文)](docs/JOINT_GRAPH_TRANSFORMER_zh.md).
 
 ```bash

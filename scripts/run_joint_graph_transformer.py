@@ -40,6 +40,7 @@ def main():
     parser.add_argument("--no-exogenous", action="store_true")
     parser.add_argument("--revin", action="store_true", help="Historical masked mean/std RevIN")
     parser.add_argument("--revin-eps", type=float, default=1e-5)
+    parser.add_argument("--memory-level", choices=("variable", "observation"), default="variable")
     parser.add_argument("--plan-only", action="store_true")
     parser.add_argument("--small-model", action="store_true")
     parser.add_argument("--max-samples-per-split", type=int)
@@ -59,7 +60,8 @@ def main():
     out.mkdir(parents=True, exist_ok=False)
     manifest = {
         "model": "JointGraphTransformer",
-        "architecture_version": "query_decoder_v2",
+        "architecture_version": "variable_memory_v3" if args.memory_level == "variable" else "query_decoder_v2",
+        "memory_level": args.memory_level,
         "decoder_layers": 1,
         "future_exogenous": False,
         "revin": args.revin,
@@ -102,7 +104,7 @@ def main():
             ] = args.max_samples_per_split
         params = config["model_config"]["model_params"]
         params["n_layer"] = args.layers
-        params.update(use_revin=args.revin, revin_eps=args.revin_eps)
+        params.update(use_revin=args.revin, revin_eps=args.revin_eps, memory_level=args.memory_level)
         if args.small_model:
             params.update(hid_dim=8, node_dim=4, num_heads=2, dropout=0.0)
         config["train_config"]["random_seed"] = args.seed
@@ -152,6 +154,7 @@ def main():
             "seed": args.seed,
             "layers": args.layers,
             "revin": args.revin,
+            "memory_level": args.memory_level,
             "exit_code": code,
             "wall_seconds": time.perf_counter() - started,
         }
@@ -175,6 +178,7 @@ def main():
                     "seed",
                     "layers",
                     "revin",
+                    "memory_level",
                     "exit_code",
                     "wall_seconds",
                     "mse",

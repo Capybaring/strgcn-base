@@ -73,13 +73,15 @@ def test_joint_layer_equals_independent_content_time_variable_formula():
 @pytest.mark.parametrize("layers", [1, 2])
 @pytest.mark.parametrize("chunk", [1, 64])
 @pytest.mark.parametrize("embedding", ["rbf", "rope", "transformer"])
-def test_sdpa_reference_and_checkpoint_gradients(layers, chunk, embedding):
-    a = model(n_layer=layers, receiver_chunk_size=chunk, time_embedding_type=embedding)
+@pytest.mark.parametrize("memory", ["variable", "observation"])
+def test_sdpa_reference_and_checkpoint_gradients(layers, chunk, embedding, memory):
+    a = model(n_layer=layers, receiver_chunk_size=chunk, time_embedding_type=embedding, memory_level=memory)
     b = model(
         n_layer=layers,
         attention_backend="reference",
         checkpoint_attention=False,
         time_embedding_type=embedding,
+        memory_level=memory,
     )
     b.load_state_dict(a.state_dict())
     inputs = batch()
@@ -100,8 +102,9 @@ def test_sdpa_reference_and_checkpoint_gradients(layers, chunk, embedding):
 
 @pytest.mark.parametrize("layers", [1, 3])
 @pytest.mark.parametrize("revin", [False, True])
-def test_future_x_and_y_never_enter_encoder_or_affect_prediction(layers, revin):
-    m = model(n_layer=layers, use_revin=revin).eval()
+@pytest.mark.parametrize("memory", ["variable", "observation"])
+def test_future_x_and_y_never_enter_encoder_or_affect_prediction(layers, revin, memory):
+    m = model(n_layer=layers, use_revin=revin, memory_level=memory).eval()
     inputs = batch()
     counts = []
     hook = m.encoder.register_forward_pre_hook(
@@ -150,8 +153,9 @@ def test_forecast_rows_cannot_change_historical_states_and_causality():
 
 
 @pytest.mark.parametrize("revin", [False, True])
-def test_permutation_padding_batching_and_empty_history(revin):
-    m = model(use_revin=revin).eval()
+@pytest.mark.parametrize("memory", ["variable", "observation"])
+def test_permutation_padding_batching_and_empty_history(revin, memory):
+    m = model(use_revin=revin, memory_level=memory).eval()
     inputs = batch()
     expected = m(**inputs)
     order = torch.tensor([6, 3, 0, 7, 1, 5, 4, 2])
@@ -195,8 +199,9 @@ def test_query_decoder_equals_dense_cross_attention_and_two_residuals(chunk):
     torch.testing.assert_close(empty, queries + decoder.ffn(decoder.norm_ffn(queries)))
 
 
-def test_decoder_reads_final_history_and_metadata_queries_without_global_mix():
-    m = model().eval()
+@pytest.mark.parametrize("memory", ["variable", "observation"])
+def test_decoder_reads_final_history_and_metadata_queries_without_global_mix(memory):
+    m = model(memory_level=memory).eval()
     inputs = batch()
     captured = []
     hook = m.query_decoder.register_forward_pre_hook(
@@ -220,6 +225,15 @@ def test_decoder_reads_final_history_and_metadata_queries_without_global_mix():
         )
     )
     expected_history = m.encode_observations(values, times, ids, roles)
+    if memory == "variable":
+        expected_history, chosen = m.history_encoder(
+            expected_history[0], ids[0], m.variable(ids[0])
+        )
+        expected_history = expected_history[None]
+        assert chosen.tolist() == [0, 1, 2]
+        torch.testing.assert_close(captured[0][2], torch.full((1, 3), 2.0))
+    else:
+        assert captured[0][1].shape[1] == 4
     torch.testing.assert_close(captured[0][1], expected_history)
     target_times = inputs["batch_timestamp"][:, target]
     target_ids = inputs["batch_var_idx"][:, target]
@@ -264,13 +278,15 @@ def test_all_configs_use_one_joint_layer_and_no_future_x():
         p = c["model_config"]["model_params"]
         assert c["model_config"]["model_name"] == "JointGraphTransformer"
         assert p["n_layer"] == 1
+        assert p["memory_level"] == "variable"
         assert p["use_revin"] is False and p["revin_eps"] == 1e-5
         assert "n_cross_layer" not in p and "rolling_window_size" not in p
 
 
 @pytest.mark.parametrize("selection,count", [("all", 5), ("records", 4)])
 @pytest.mark.parametrize("revin", [False, True])
-def test_launcher_selects_datasets_depth_device_and_batch(tmp_path, selection, count, revin):
+@pytest.mark.parametrize("memory", ["variable", "observation"])
+def test_launcher_selects_datasets_depth_device_and_batch(tmp_path, selection, count, revin, memory):
     out = tmp_path / "plan"
     env = dict(
         os.environ,
@@ -282,6 +298,7 @@ def test_launcher_selects_datasets_depth_device_and_batch(tmp_path, selection, c
         NO_EXOGENOUS="1",
         USE_REVIN=str(int(revin)),
         REVIN_EPS="0.0002",
+        MEMORY_LEVEL=memory,
     )
     run = subprocess.run(
         [
@@ -304,6 +321,7 @@ def test_launcher_selects_datasets_depth_device_and_batch(tmp_path, selection, c
         c = yaml.safe_load(path.read_text())
         assert c["model_config"]["model_params"]["n_layer"] == 2
         assert c["model_config"]["model_params"]["use_revin"] is revin
+        assert c["model_config"]["model_params"]["memory_level"] == memory
         assert c["model_config"]["model_params"]["revin_eps"] == 0.0002
         assert c["train_config"]["batch_size"] == 32
         assert not c["data_config"]["dataset_params"]["use_exogenous"]
@@ -314,10 +332,12 @@ def test_launcher_selects_datasets_depth_device_and_batch(tmp_path, selection, c
     assert manifest["arguments"]["device"] == "cuda:1"
     assert manifest["future_exogenous"] is False
     assert manifest["revin"] is revin
+    assert manifest["memory_level"] == memory
 
 
 @pytest.mark.parametrize("revin", [False, True])
-def test_all_five_datasets_train_and_export_history_only_protocol(tmp_path, revin):
+@pytest.mark.parametrize("memory", ["variable", "observation"])
+def test_all_five_datasets_train_and_export_history_only_protocol(tmp_path, revin, memory):
     for dataset in ("activity", "mimic", "physionet", "ushcn"):
         make_data(tmp_path, dataset)
     path = tmp_path / "DIST.npz"
@@ -340,6 +360,8 @@ def test_all_five_datasets_train_and_export_history_only_protocol(tmp_path, revi
             "--small-model",
             "--max-samples-per-split",
             "1",
+            "--memory-level",
+            memory,
         ] + (["--revin"] if revin else []),
         check=False,
         cwd=ROOT,
@@ -359,6 +381,7 @@ def test_all_five_datasets_train_and_export_history_only_protocol(tmp_path, revi
         )
         assert row["parameters"] > 0 and row["epochs"] == 1
         assert row["revin"] is revin
+        assert row["memory_level"] == memory
         results = out / row["dataset"] / "results"
         protocol = json.loads((results / "evaluation_protocol.json").read_text())
         assert protocol["known_future_exogenous_var_ids"] == []
@@ -371,6 +394,7 @@ def test_all_five_datasets_train_and_export_history_only_protocol(tmp_path, revi
         )
         assert graph["mean_pooling"] is False and graph["global_skip_mix"] is False
         assert graph["revin"]["enabled"] is revin
+        assert graph["memory_level"] == memory
         mask = np.load(results / "test_y_mask.npy").astype(bool)
         ids = np.load(results / "test_var_idx.npy")[mask]
         assert set(ids.tolist()) <= set(protocol["target_ids"])
@@ -465,3 +489,23 @@ def test_revin_disabled_is_checkpoint_and_prediction_compatible():
     assert old.state_dict().keys() == explicit.state_dict().keys()
     explicit.load_state_dict(old.state_dict(), strict=True)
     torch.testing.assert_close(old(**batch()), explicit(**batch()), rtol=0, atol=0)
+
+
+def test_variable_memory_requires_forecast_after_history_and_targets_stay_independent():
+    m = model().eval()
+    inputs = batch()
+    expected = m(**inputs)
+    inputs['batch_timestamp'][:, 4] = 1.0
+    with pytest.raises(ValueError, match='prefix pooling'):
+        m(**inputs)
+    # The v2 option still accepts prefix queries without whole-window pooling.
+    assert torch.isfinite(model(memory_level='observation')(**inputs)).all()
+    inputs = batch()
+    keep = torch.tensor([0, 1, 2, 3, 4, 5, 7])
+    torch.testing.assert_close(m(**{k: v[:, keep] for k, v in inputs.items()})[:, 4], expected[:, 4])
+    assert m.protocol()['memory_level'] == 'variable'
+    old = model(memory_level='observation')
+    assert old.history_encoder is None
+    assert not any(k.startswith('history_encoder.') for k in old.state_dict())
+    with pytest.raises(ValueError, match='memory_level'):
+        model(memory_level='invalid')

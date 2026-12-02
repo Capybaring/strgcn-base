@@ -1,4 +1,4 @@
-"""Joint historical graph encoder with target-query cross-attention decoding.
+"""Joint historical graph encoder, variable memories and target-query decoding.
 
 Forecast target rows remain in the batch for loss alignment, but never become
 historical encoder nodes or decoder keys/values. Only target time/variable
@@ -15,6 +15,7 @@ from .ExEnGraphTransformer import GraphAttentionLayer
 from .MaskedRevIN import MaskedRevIN
 from .STRGCNDirect import joint_sparse_plan, time_features
 from .TimeEmbedding import TimeEmbedding
+from .VariableHistoryEncoder import VariableHistoryEncoder
 
 
 class JointObservationLayer(GraphAttentionLayer):
@@ -133,6 +134,7 @@ class JointGraphTransformer(nn.Module):
         exogenous_var_indices=None,
         use_revin=False,
         revin_eps=1e-5,
+        memory_level="variable",
     ):
         super().__init__()
         if c_in != 1 or c_out != 1:
@@ -143,6 +145,8 @@ class JointGraphTransformer(nn.Module):
             raise ValueError("Use an even hid_dim and positive receiver_chunk_size")
         if time_embedding_type not in ("rbf", "rope", "transformer"):
             raise ValueError("Use rbf, rope or transformer time embeddings")
+        if memory_level not in ("variable", "observation"):
+            raise ValueError("memory_level must be variable or observation")
         global_args = global_args or {}
         self.num_vars = num_vars or global_args.get("num_of_vals")
         if not self.num_vars:
@@ -197,10 +201,19 @@ class JointGraphTransformer(nn.Module):
             nn.SiLU(),
             nn.Linear(hid_dim, 1, bias=use_bias),
         )
+        self.memory_level = memory_level
+        self.history_encoder = (
+            VariableHistoryEncoder(hid_dim, use_bias, use_norm)
+            if memory_level == "variable" else None
+        )
 
     def protocol(self):
         return {
-            "architecture": "joint observation Graph Transformer v2 query decoder",
+            "architecture": (
+                "joint observation Graph Transformer v3 variable-memory query decoder"
+                if self.memory_level == "variable"
+                else "joint observation Graph Transformer v2 query decoder"
+            ),
             "encoder_nodes": "historical X/Y observations only; no forecast tokens",
             "relations": "all variable pairs with source_time <= receiver_time",
             "joint_time_variable_attention": True,
@@ -214,8 +227,19 @@ class JointGraphTransformer(nn.Module):
             "forecast_queries_in_encoder": False,
             "forecast_queries_in_decoder": True,
             "query_initialization": "separate target-time embedding + shared variable embedding",
-            "decoder": "pre-LN cross-attention Q=targets, K/V=encoded historical observations; residual + FFN residual",
-            "decoder_relations": "historical source_time <= target_time; no target-to-target attention",
+            "decoder": "pre-LN cross-attention Q=targets, K/V=historical memory; residual + FFN residual",
+            "decoder_relations": (
+                "targets read observed-variable summaries after the history cutoff; no target-to-target attention"
+                if self.memory_level == "variable"
+                else "historical source_time <= target_time; no target-to-target attention"
+            ),
+            "memory_level": self.memory_level,
+            "variable_pooling_stages": int(self.memory_level == "variable"),
+            "history_aggregation": (
+                "per-node MLP; shared-identity-conditioned within-variable attention; one token per observed variable"
+                if self.memory_level == "variable" else "none; all observation states"
+            ),
+            "empty_variable_memory": "excluded, not zero-padded as a valid key",
             "readout": "per-target Linear(d,d) -> SiLU -> Linear(d,1)",
             "mean_pooling": False,
             "global_skip_mix": False,
@@ -265,6 +289,17 @@ class JointGraphTransformer(nn.Module):
             torch.ones_like(target_times[None], dtype=torch.bool),
         )[0]
         queries = target_time + self.variable(target_ids)
+        if self.memory_level == "variable":
+            # A variable token summarizes the whole window, including graph
+            # messages from other variables. It becomes available at the global
+            # history cutoff, not the last observation time of that variable.
+            if len(times) and len(target_times) and target_times.min() < times.max():
+                raise ValueError(
+                    "Variable history summaries require targets at or after all "
+                    "historical observations; earlier queries need prefix pooling"
+                )
+            h, _ = self.history_encoder(h, ids, self.variable(ids))
+            times = times.max().expand(len(h)) if len(times) else times
         decoded = self.query_decoder(
             queries[None],
             h[None],
