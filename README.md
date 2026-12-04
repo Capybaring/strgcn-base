@@ -387,3 +387,11 @@ COMPARE=1 BATCH_SIZE=32 bash scripts/run_input_graph_query_fusion.sh all all --d
 上述命令运行 3 个 backbone × 5 个数据集 × original/input_graph，共 30 次；双方统一 HistExo 信息范围与 Y-only 监督。original 使用历史 X+Y 编码。去掉 `COMPARE=1` 只跑 15 次插件实验。v2 插件需重新训练，旧版权重及指标应单独保留。
 
 `original` 现采用内生变量预测损失，与插件任务一致；旧全变量监督结果需重新训练。详见 [公平对照说明](docs/ORIGINAL_BACKBONES_ENDOGENOUS_EVAL_zh.md)。
+
+### 规则时序对比模型
+
+新增独立目录 [`models/regular`](models/regular/README.md)，与不规则 `models/exogenous`
+并列，提供 DAG、CrossLinear、XLinears（官方 XLinear）及规则化数据适配。
+运行入口 `python scripts/run_regular_baselines.py --help`；默认 seed=3407，
+保留源配置 batch size，支持 `--device cuda:1`。详见目录 README 中的未来 X 可用性、
+规则化、数据划分、统一指标及 FullExo/HistExo/NoExo 对照说明。

@@ -1,0 +1,95 @@
+"""Official regular-grid cores with an explicit irregular-data boundary adapter."""
+from types import SimpleNamespace
+import torch
+from torch import nn
+from baseline.dag_irregular.vendor.dag_model import DAGModel
+from baseline.crosslinear_irregular.vendor.model import Model as CrossLinearCore
+from .vendor.xlinear import Model as XLinearCore
+
+
+class RegularForecast(nn.Module):
+    def __init__(self, global_args, method, d_model=64, d_ff=128, patch_len=16,
+                 n_heads=4, e_layers=2, dropout=.1, future_fusion=True):
+        super().__init__()
+        g = global_args['regular_grid']
+        self.targets, self.exo = g['target_ids'], g['exogenous_ids']
+        self.length = g['pred_len']
+        self.method = method
+        n, x = len(self.targets), len(self.exo)
+        if min(d_model, d_ff, patch_len, n_heads, e_layers) < 1:
+            raise ValueError('Model dimensions must be positive')
+        if not 0 <= dropout < 1:
+            raise ValueError('dropout must be in [0,1)')
+        self.additional_loss = None
+        config = dict(seq_len=g['seq_len'], pred_len=self.length, d_model=d_model, d_ff=d_ff,
+                      patch_len=patch_len, features='MS', task_name='long_term_forecast')
+        if method == 'DAG':
+            if patch_len > g['seq_len'] or d_model % n_heads:
+                raise ValueError('DAG requires patch_len <= seq_len and d_model divisible by n_heads')
+            self.core = DAGModel(SimpleNamespace(**config, stride=max(1,patch_len//2),
+                series_dim=n, enc_in=n+max(1,x), use_c=True, use_t=True,
+                use_c_exog=bool(x), use_t_exog=bool(x), infer_use_future=True,
+                criterion=nn.L1Loss(), n_heads=n_heads, e_layers=e_layers, dropout=dropout,
+                factor=1, activation='gelu', alpha=.2, beta=.1))
+        else:
+            # Official MS models use the LAST input channel as their sole target.
+            # A separate head/core per Y preserves that contract for multivariate Y.
+            core = CrossLinearCore if method == 'CrossLinear' else XLinearCore
+            cfg = SimpleNamespace(**config, enc_in=n+x, dec_in=n+x, alpha=1., beta=1.,
+                t_ff=d_ff, c_ff=d_ff, usenorm=True, embed_dropout=dropout,
+                head_dropout=dropout, t_dropout=dropout, c_dropout=dropout)
+            self.core = nn.ModuleList([core(cfg) for _ in self.targets])
+        self.future_fusion = (nn.Sequential(nn.Linear(n+x,d_ff),nn.ReLU(),nn.Linear(d_ff,n))
+                              if method != 'DAG' and x and future_fusion else None)
+        global_args['regular_grid'].update(model=method, future_fusion=bool(self.future_fusion),
+            future_extension='native TC/CC' if method == 'DAG' else 'external pointwise MLP' if self.future_fusion else 'history only')
+
+    def forward(self, batch_value, batch_var_idx, batch_pred_mask, batch_pad_mask,
+                batch_backbone_regular_history, batch_backbone_regular_future,
+                batch_backbone_regular_position, **unused):
+        h, f = batch_backbone_regular_history, batch_backbone_regular_future
+        n = len(self.targets)
+        if self.method == 'DAG':
+            if not self.exo:
+                h = torch.cat([h, h.new_zeros(*h.shape[:2],1)], -1)
+                f = f.new_zeros(*f.shape[:2],1)
+            out, self.additional_loss = self.core(h, f)
+        else:
+            outputs = []
+            for j, core in enumerate(self.core):
+                order = [k for k in range(h.shape[-1]) if k != j]+[j]
+                data = h[..., order]
+                outputs.append(core(data,None,None,None) if self.method == 'CrossLinear' else core(data))
+            out = torch.cat(outputs, -1)
+            if self.future_fusion is not None:
+                out = self.future_fusion(torch.cat([out,f], -1))
+        result = out.new_zeros(batch_value.shape)
+        for b in range(len(out)):
+            for j, vid in enumerate(self.targets):
+                take = batch_pred_mask[b].bool() & batch_pad_mask[b].bool() & (batch_var_idx[b] == vid)
+                pos = batch_backbone_regular_position[b,take]
+                if not torch.isfinite(pos).all() or (pos < -1e-5).any() or (pos > self.length-1+1e-5).any():
+                    raise ValueError('Y queries outside regular forecast grid')
+                pos = pos.clamp(0,self.length-1)
+                left = pos.floor().long(); right = (left+1).clamp_max(self.length-1)
+                weight = (pos-left).to(out.dtype)
+                result[b,take] = out[b,left,j]*(1-weight)+out[b,right,j]*weight
+        return result.unsqueeze(-1)
+
+    def auxiliary_loss(self):
+        return self.additional_loss if self.additional_loss is not None else 0.
+
+
+class DAG(RegularForecast):
+    def __init__(self, global_args, **kwargs):
+        super().__init__(global_args, 'DAG', **kwargs)
+
+
+class CrossLinear(RegularForecast):
+    def __init__(self, global_args, **kwargs):
+        super().__init__(global_args, 'CrossLinear', **kwargs)
+
+
+class XLinears(RegularForecast):
+    def __init__(self, global_args, **kwargs):
+        super().__init__(global_args, 'XLinears', **kwargs)

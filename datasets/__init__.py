@@ -1,3 +1,4 @@
+from .RegularGridDataset import RegularGridDataset
 from .QueryFusionDataset import QueryFusionDataset
 from .MTANQueryDataset import MTANQueryDataset
 from .AllVariableForecastDataset import AllVariablePatchDataset, AllVariableMTANDataset
@@ -16,6 +17,7 @@ def __getattr__(name):
         return ITSClassificationDataset
     raise AttributeError(name)
 __all__ = [
+    "RegularGridDataset",
     "MTANQueryDataset",
     "TPatchFusionDataset",
     "TPatchRecordDataset",

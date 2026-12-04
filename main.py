@@ -123,14 +123,14 @@ def main(args):
             raise ValueError('--attention-dtype requires a supported Graph Transformer')
         model_config['model_params']['attention_dtype']=args.attention_dtype
     if getattr(args, 'no_exogenous', False):
-        if data_config['dataset_name'] not in ('ExEnProcessedDataset', 'TPatchRecordDataset', 'TPatchFusionDataset', 'QueryFusionDataset', 'MTANQueryDataset'):
+        if data_config['dataset_name'] not in ('ExEnProcessedDataset', 'TPatchRecordDataset', 'TPatchFusionDataset', 'QueryFusionDataset', 'MTANQueryDataset', 'RegularGridDataset'):
             raise ValueError('--no-exogenous requires a role-aware processed or tpatch dataset')
         data_config['dataset_params'] = dict(data_config.get('dataset_params', {}), use_exogenous=False)
 
     if getattr(args, 'history_only_exogenous', False):
         if getattr(args, 'no_exogenous', False):
             raise ValueError('Choose either --no-exogenous or --history-only-exogenous')
-        if data_config['dataset_name'] not in ('ExEnProcessedDataset', 'TPatchRecordDataset', 'TPatchFusionDataset', 'QueryFusionDataset', 'MTANQueryDataset'):
+        if data_config['dataset_name'] not in ('ExEnProcessedDataset', 'TPatchRecordDataset', 'TPatchFusionDataset', 'QueryFusionDataset', 'MTANQueryDataset', 'RegularGridDataset'):
             raise ValueError('History-only X requires a role-aware dataset')
         data_config['dataset_params'] = dict(data_config.get('dataset_params', {}), known_future_exogenous_var_ids=[])
 
@@ -212,7 +212,7 @@ def main(args):
             seen_data = train_data
         # t-PatchGNN uses seen records; existing DAG protocols retain train-only fitting.
         scaler.fit(seen_data if scaler_name == 'TPatchInputScaler' else (
-            train_data if model_config['model_name'] in ('ExEn', 'STRGCNDirect', 'ExEnAligned', 'ExEnGraphTransformer', 'JointGraphTransformer') else seen_data))
+            train_data if model_config['model_name'] in ('ExEn', 'STRGCNDirect', 'ExEnAligned', 'ExEnGraphTransformer', 'JointGraphTransformer') or data_config['dataset_name'] == 'RegularGridDataset' else seen_data))
         # save scaler
         scaler.save(os.path.join(model_save_dir_path, "scaler"))
 
@@ -397,7 +397,7 @@ def main(args):
         # save y_pred, y_true to self.result_save_dir/y_pred.npy, y_true.npy
         np.save(os.path.join(result_save_dir_path, "test_y_pred.npy"), y_pred)
         np.save(os.path.join(result_save_dir_path, "test_y_true.npy"), y_true)
-        if model_config["model_name"] in ("ExEn", "STRGCNDirect", "ExEnAligned", "ExEnGraphTransformer", "JointGraphTransformer", "TPatchGNNFusion", "HiPatchFusion", "TPatchQueryFusion", "HiPatchQueryFusion", "MTANQueryFusion"):
+        if data_config["dataset_name"] == "RegularGridDataset" or model_config["model_name"] in ("ExEn", "STRGCNDirect", "ExEnAligned", "ExEnGraphTransformer", "JointGraphTransformer", "TPatchGNNFusion", "HiPatchFusion", "TPatchQueryFusion", "HiPatchQueryFusion", "MTANQueryFusion"):
             np.save(os.path.join(result_save_dir_path, "test_y_mask.npy"), trainer.last_eval_mask)
             np.save(os.path.join(result_save_dir_path, "test_var_idx.npy"), trainer.last_eval_var_idx)
         if evaluation_scaler is not None:
@@ -520,6 +520,8 @@ def main(args):
                     pattern_memory='ordered_causal_attention_over_known_observation_readouts',
                     query_states_in_memory=False, detach_between_windows=False)
                     if model_config['model_params'].get('rolling_window_size') is not None else None))
+            if 'regular_grid' in global_args:
+                protocol['regular_grid'] = dict(global_args['regular_grid'])
             protocol.update(target_names=[packet['names'][i] for i in evaluation_target_ids],
                 exogenous_var_ids=sorted(train_dataset.exogenous_var_ids),
                 forecast_inputs=('Y_history_only' if not train_dataset.use_exogenous else

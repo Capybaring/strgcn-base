@@ -1,0 +1,96 @@
+{
+  "date": "2026-12-04",
+  "base_commit": "2e43d05eea8f2a2b21fd072c3e79f005290fb98e",
+  "environment": {
+    "torch": "2.14.1",
+    "device": "cpu",
+    "cuda_available": false
+  },
+  "regression": {
+    "command": "python -m pytest tests/test_device_selection.py tests/test_tpatch_records.py tests/test_exen_processed.py tests/test_dag_evaluation.py baseline/tests/test_grid_baselines.py -q",
+    "passed": 79
+  },
+  "smoke": {
+    "command": "python scripts/run_regular_baselines.py --config config/TPatchQueryFusion/processed/DIST.yaml --output <NEW_DIRECTORY> --device cpu --epochs 1 --small-model --seq-len 16 --max-samples-per-split 2",
+    "seed": 3407,
+    "models": {
+      "XLinears": {
+        "mse": 0.30090290098139244,
+        "mae": 0.48492873332726294,
+        "rmse": 0.5485461703278881,
+        "forecast_window_count": 2,
+        "observed_count_by_target": [
+          359,
+          320,
+          344,
+          338,
+          371,
+          335,
+          410,
+          299,
+          378
+        ],
+        "parameter_count": 12904,
+        "batch_size": 1
+      },
+      "CrossLinear": {
+        "mse": 0.32420862844298015,
+        "mae": 0.4653195223447256,
+        "rmse": 0.5693932107454216,
+        "forecast_window_count": 2,
+        "observed_count_by_target": [
+          359,
+          320,
+          344,
+          338,
+          371,
+          335,
+          410,
+          299,
+          378
+        ],
+        "parameter_count": 11023,
+        "batch_size": 1
+      },
+      "DAG": {
+        "mse": 0.15010019274472236,
+        "mae": 0.3165492829926663,
+        "rmse": 0.3874276613055944,
+        "forecast_window_count": 2,
+        "observed_count_by_target": [
+          359,
+          320,
+          344,
+          338,
+          371,
+          335,
+          410,
+          299,
+          378
+        ],
+        "parameter_count": 7071,
+        "batch_size": 1
+      }
+    },
+    "note": "Real DIST data; diagnostic only: 1 epoch, 2 windows per split, reduced model. Not a benchmark or GPU validation."
+  },
+  "preserved": [
+    "sources/",
+    "raw data",
+    "historical results",
+    "pre-existing four untracked files",
+    "source-config batch sizes",
+    "source split parameters"
+  ],
+  "limitations": [
+    "No CUDA hardware: cuda:1 checked in plan/config and existing device-selection regression tests only.",
+    "XLinears means the official XLinear MS model; multiple Y use independent per-target cores.",
+    "FullExo assumes the declared future exogenous trajectory is available at forecast origin.",
+    "CrossLinear and XLinears FullExo include an explicit FutureX-MLP extension.",
+    "Metrics match current TPatch/query baselines; old DAG standardized/window-macro results use a different metric protocol."
+  ],
+  "new_tests": {
+    "command": "python -m pytest tests/test_regular_baselines.py -q",
+    "passed": 29
+  }
+}

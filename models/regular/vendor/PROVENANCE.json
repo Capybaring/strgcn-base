@@ -1,0 +1,9 @@
+{
+  "repository": "https://github.com/Zaiwen/XLinear",
+  "commit": "8398e656e945da84a79e8b2f64af8f3f68842e19",
+  "source": "models/XLinear.py",
+  "sha256": "bda5bed8b9cee26abed1aa5a3277b8121074dcd7b207d8f1789ceaf27e70a106",
+  "changes": "Trailing whitespace removed and final newline added; computations unchanged.",
+  "alias": "XLinears is the project entry name for official XLinear",
+  "upstream_sha256": "28b65f44f2bdbb63291beea32c6ee11b7ef5ed64c23ae89d70986f08c7c350f4"
+}

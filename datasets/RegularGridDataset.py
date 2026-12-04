@@ -1,0 +1,87 @@
+"""Regularize each existing window independently; keep original Y queries as labels."""
+import math
+import torch
+from .TPatchRecordDataset import TPatchRecordDataset
+
+
+def previous_value(time, value, grid):
+    """Causal LOCF, mean for ties, zero before the first observation."""
+    keep = torch.isfinite(time) & torch.isfinite(value)
+    time, value = time[keep], value[keep]
+    if not len(time):
+        return value.new_zeros(grid.shape)
+    order = time.argsort(stable=True)
+    time, value = time[order], value[order]
+    unique, inverse, counts = torch.unique_consecutive(time, return_inverse=True, return_counts=True)
+    value = torch.zeros(len(unique), dtype=value.dtype).scatter_add_(0, inverse, value) / counts
+    index = torch.searchsorted(unique.contiguous(), grid.contiguous(), right=True) - 1
+    return torch.where(index >= 0, value[index.clamp_min(0)], 0)
+
+
+class RegularGridDataset(TPatchRecordDataset):
+    def __init__(self, *args, seq_len=96, **kwargs):
+        super().__init__(*args, **kwargs)
+        if not isinstance(seq_len, int) or seq_len < 2:
+            raise ValueError('seq_len must be an integer >= 2')
+        p = self.packet
+        self.is_record = p.get('kind') == 'tpatch_records'
+        self.history = p['history_native'] if self.is_record else p['history_seconds']
+        self.duration = p['duration_native'] if self.is_record else p['duration_seconds']
+        self.scale = p['time_scale'] if self.is_record else self.duration
+        self.seq_len = seq_len
+        self.pred_len = math.ceil((self.duration-self.history)/(self.history/seq_len))+1
+        self.targets = list(p['target_ids'])
+        self.exo = sorted(self.exogenous_var_ids) if self.use_exogenous else []
+        self.global_args['regular_grid'] = dict(target_ids=self.targets, exogenous_ids=self.exo,
+            seq_len=seq_len, pred_len=self.pred_len, history_native=self.history,
+            duration_native=self.duration, step_native=self.history/seq_len,
+            history_fill='causal LOCF; duplicate mean; zero before first observation',
+            future_fill='declared known X only, causal LOCF with historical fallback',
+            known_future_exogenous_var_ids=sorted(self.known_future_exogenous_var_ids),
+            future_availability='declared known forecast trajectory available at forecast origin',
+            output_alignment='linear interpolation to original observed Y queries; no imputed labels')
+
+    def __getitem__(self, index):
+        if self.is_record:
+            sample = super().__getitem__(index)
+            start = self.packet['windows'][index][4]
+            origin = start/self.scale if self.packet['preserve_record_time'] else 0.
+        else:
+            from baseline.dag_irregular.dataset import DAGProcessedDataset
+            sample = DAGProcessedDataset.__getitem__(self, index)
+            origin = 0.
+        return sample, origin
+
+    def long_collate_fn(self, batch):
+        samples, origins = zip(*batch)
+        out = super().long_collate_fn(list(samples))
+        step = self.history/self.seq_len/self.scale
+        hg = torch.arange(self.seq_len, dtype=torch.float64)*step
+        fg = self.history/self.scale + torch.arange(self.pred_len, dtype=torch.float64)*step
+        hs, fs, positions = [], [], []
+        for b, origin in enumerate(origins):
+            # Use original sample times, preserving processed float64 precision.
+            time = samples[b][:, 0].double()-origin
+            n = len(time)
+            value, ids = out['batch_value'][b,:n], out['batch_var_idx'][b,:n]
+            role, pad = out['batch_node_type'][b,:n], out['batch_pad_mask'][b,:n].bool()
+            hist = pad & (time >= 0) & (time < self.history/self.scale) & ((role == 0) | (role == 1))
+            columns = []
+            for vid in self.targets+self.exo:
+                take = hist & (ids == vid)
+                columns.append(previous_value(time[take], value[take], hg))
+            future = []
+            for vid in self.exo:
+                take = pad & (ids == vid) & ((hist & (role == 0)) | ((role == 2) &
+                    (time >= self.history/self.scale) &
+                    ((time <= self.duration/self.scale) if self.is_record else (time < self.duration/self.scale))))
+                future.append(previous_value(time[take], value[take], fg))
+            hs.append(torch.stack(columns, -1))
+            fs.append(torch.stack(future, -1) if future else value.new_zeros(self.pred_len, 0))
+            pos = torch.zeros(out['batch_value'].shape[1], dtype=torch.float64)
+            pos[:n] = (time-self.history/self.scale)/step
+            positions.append(pos)
+        out.update(batch_backbone_regular_history=torch.stack(hs),
+                   batch_backbone_regular_future=torch.stack(fs),
+                   batch_backbone_regular_position=torch.stack(positions))
+        return out

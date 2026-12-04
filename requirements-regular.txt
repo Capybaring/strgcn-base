@@ -1,0 +1,4 @@
+# Regular-grid cores reuse the pinned DAG and CrossLinear vendor implementations.
+-r requirements-exen.txt
+einops>=0.8
+reformer-pytorch>=1.4

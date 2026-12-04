@@ -8,6 +8,9 @@ from .STRGCN.JointGraphTransformer import JointGraphTransformer
 
 
 def __getattr__(name):
+    if name in ('DAG', 'CrossLinear', 'XLinears'):
+        from . import regular
+        return getattr(regular, name)
     if name in ('GraFITiQueryFusion', 'CRUQueryFusion', 'LatentODEQueryFusion'):
         from .exogenous import irregular_adapters
         return getattr(irregular_adapters, name)
@@ -30,6 +33,7 @@ def __getattr__(name):
     raise AttributeError(name)
 
 __all__ = [
+    "DAG", "CrossLinear", "XLinears",
     "TPatchGNNFusion",
     "HiPatchFusion",
     "STRGCN",
