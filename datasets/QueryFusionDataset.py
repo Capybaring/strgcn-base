@@ -9,6 +9,8 @@ class QueryFusionDataset(TPatchFusionDataset):
             raise ValueError("backbone_history must be y or yx")
         self.backbone_history = backbone_history
         self.homogeneous_plugin = homogeneous_plugin
+        if kwargs.get("include_future_x") and backbone_history != "yx":
+            raise ValueError("include_future_x requires backbone_history=yx")
         super().__init__(*args, **kwargs)
         if homogeneous_plugin:
             from models.exogenous.homogeneous import configure_packing

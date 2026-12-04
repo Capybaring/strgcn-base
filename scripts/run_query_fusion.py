@@ -14,6 +14,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 VARIANTS = {
+    "native_future": dict(fusion_mode="none", future_x_causal=True),
     "input_graph": dict(fusion_mode="input_graph", plugin_hidden=32, plugin_heads=4),
     "vorodgt": dict(
         fusion_mode="v1", x_encoder="vorodgt", allow_future_x=True, x_layers=2
@@ -137,7 +138,7 @@ def main():
         "--variants",
         nargs="+",
         choices=list(VARIANTS),
-        default=[v for v in VARIANTS if v != "homogeneous"],
+        default=[v for v in VARIANTS if v not in ("homogeneous", "native_future")],
     )
     p.add_argument("--seeds", nargs="+", type=int, default=[3407])
     p.add_argument("--device", default="cpu")
@@ -164,6 +165,12 @@ def main():
     a = p.parse_args()
     if a.batch_size is not None and a.batch_size < 1:
         p.error("--batch-size must be positive")
+    if "native_future" in a.variants and (
+        a.input_mode != "FullExo" or any(b not in (
+            "TPatchQueryFusion", "HiPatchQueryFusion", "MTANQueryFusion"
+        ) for b in a.backbones)
+    ):
+        p.error("native_future requires FullExo and the three supported backbones")
     if "original" in a.variants and a.input_mode == "NoExo":
         p.error("original preserves all variable histories; use FullExo or HistExo")
     if "input_graph" in a.variants:
@@ -224,6 +231,9 @@ def main():
                         ] = a.max_samples_per_split
                     dp = c["data_config"]["dataset_params"]
                     dp["backbone_history"] = a.backbone_history
+                    if variant == "native_future":
+                        dp.update(backbone_history="yx", include_future_x=True,
+                                  known_future_exogenous_var_ids="all", use_exogenous=True)
                     if variant == "homogeneous":
                         dp["homogeneous_plugin"] = True
                     if a.input_mode == "NoExo":

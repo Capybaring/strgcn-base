@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Future X is an observation input; Y(t) only reads X(s<=t).
+set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/query_fusion_device.sh"
+if [[ "${1:-}" == --help || "${1:-}" == -h ]]; then
+  echo 'Usage: bash scripts/run_native_future_backbones.sh [all|tpatchgnn|hipatch|mtand] [records|activity|mimic|physionet|ushcn] [--device cuda:0]'
+  echo 'Defaults: all records; BATCH_SIZE=32 EPOCHS=30 SEED=3407. Optional: PYTHON TPATCH_DATA_ROOT RUN_DIR DRY_RUN=1.'
+  exit 0
+fi
+if (( $# > 2 )); then echo 'Expected backbone and dataset selectors' >&2; exit 2; fi
+cd "$(dirname "$0")/.."
+case "${1:-all}" in
+  all) backbones=(TPatchQueryFusion HiPatchQueryFusion MTANQueryFusion) ;;
+  tpatchgnn) backbones=(TPatchQueryFusion) ;;
+  hipatch) backbones=(HiPatchQueryFusion) ;;
+  mtan|mtand) backbones=(MTANQueryFusion) ;;
+  *) echo 'Unknown backbone' >&2; exit 2 ;;
+esac
+case "${2:-records}" in
+  records|all) datasets=(activity mimic physionet ushcn) ;;
+  activity|mimic|physionet|ushcn) datasets=("$2") ;;
+  *) echo 'Only the four record datasets are supported by this launcher' >&2; exit 2 ;;
+esac
+case "${DRY_RUN:-0}" in 0|1) ;; *) echo 'DRY_RUN must be 0 or 1' >&2; exit 2 ;; esac
+command=("${PYTHON:-python}" -u scripts/run_query_fusion.py
+  --output "${RUN_DIR:-results/native_future/$(date +%Y%m%d_%H%M%S)_$$}"
+  --data-root "${TPATCH_DATA_ROOT:-./data/tpatch-data}"
+  --device "$DEVICE" --backbones "${backbones[@]}" --datasets "${datasets[@]}"
+  --variants native_future --input-mode FullExo --backbone-history yx
+  --seeds "${SEED:-3407}" --epochs "${EPOCHS:-30}" --batch-size "${BATCH_SIZE:-32}" --stream-logs)
+if [[ "${DRY_RUN:-0}" == 1 ]]; then command+=(--plan-only); fi
+exec "${command[@]}"

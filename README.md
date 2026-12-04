@@ -1,6 +1,21 @@
 
 # STRGCN
 
+### Native backbones with known future X and output-time X→Y restriction
+
+The `native_future` variant feeds historical Y/X and known future X observations
+to t-PatchGNN, Hi-Patch and mTAND, with Y-only forecast supervision. For each
+output Y(t), raw X inputs after t are excluded before native encoding, including
+indirect information paths; original internal interactions and prediction heads
+are retained. Queries sharing an X prefix reuse an encoding. See the
+[implementation and run guide (中文)](docs/NATIVE_FUTURE_BACKBONES_zh.md).
+
+```bash
+BATCH_SIZE=32 bash scripts/run_native_future_backbones.sh all records --device cuda:0
+```
+
+This runs the three backbones on the four record datasets, excluding DIST.
+
 ### Joint Graph Transformer: historical-only complete network
 
 `JointGraphTransformer` combines content, time and variable relations in one

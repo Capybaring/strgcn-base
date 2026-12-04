@@ -30,6 +30,7 @@ class PatchQueryFusion(PatchFusion):
         use_density_encoding=True,
         density_location="attention",
         node_encoding="mlp",
+        future_x_causal=False,
         **kwargs,
     ):
         super().__init__(global_args, backbone, **kwargs)
@@ -88,8 +89,13 @@ class PatchQueryFusion(PatchFusion):
         )
         if fusion_mode not in ("none", "mlp"):
             global_args["query_fusion_protocol"].update(self.fusion.protocol())
+        from .native_future import configure_future_x
+        configure_future_x(self, global_args, future_x_causal)
 
     def encode_queries(self, b):
+        if self.future_x_causal:
+            from .native_future import encode_future_x_queries
+            return encode_future_x_queries(self, b, self.core.decoder[0].in_features)
         if self.mode == "input_graph":
             b = self.fusion.enhance_inputs(b, self.backbone_ids, len(self.target_ids))
         return self.core.encode_queries(

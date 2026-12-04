@@ -15,6 +15,8 @@ class MTANQueryDataset(QueryFusionDataset):
             take = valid & (
                 (role == 1) | ((role == 0) & (self.backbone_history == "yx"))
             )
+            if self.include_future_x and self.backbone_history == "yx":
+                take = take | (valid & (role == 2))
             indices = torch.where(take)[0]
             # Equal-time distinct variables share a row. Repeated observations
             # of the same variable at the same time get distinct rows, not sums.

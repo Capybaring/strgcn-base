@@ -6,16 +6,19 @@ from .ExEnProcessedDataset import ExEnProcessedDataset
 
 
 class TPatchFusionDataset(TPatchRecordDataset):
-    def __init__(self, *args, patch_size, **kwargs):
+    def __init__(self, *args, patch_size, include_future_x=False, **kwargs):
         if not math.isfinite(patch_size) or patch_size <= 0:
             raise ValueError('patch_size must be positive and finite in native time units')
         kwargs['pack_attention'] = False
         super().__init__(*args, **kwargs)
         self.patch_size = float(patch_size)
+        self.include_future_x = include_future_x
         self.backbone_ids = list(self.packet['target_ids']) + sorted(self.exogenous_var_ids)
         self.local_id = {v: j for j, v in enumerate(self.backbone_ids)}
         self.is_record = self.packet.get('kind') == 'tpatch_records'
         history = self.packet['history_native'] if self.is_record else self.packet['history_seconds']
+        if include_future_x:
+            history = self.packet['duration_native'] if self.is_record else self.packet['duration_seconds']
         self.time_scale = self.packet['time_scale'] if self.is_record else self.packet['duration_seconds']
         self.npatch = math.ceil(history / self.patch_size)
         if self.npatch < 2:
@@ -25,6 +28,7 @@ class TPatchFusionDataset(TPatchRecordDataset):
             fusion_backbone_ids=self.backbone_ids, fusion_num_patches=self.npatch,
             fusion_future_fill='last observed X at or before query; zero without prior value',
             fusion_inputs='predicted Y vector + future X vector only; no mask/delta/static branch')
+        self.global_args['native_future_x_input'] = bool(include_future_x)
 
     def __getitem__(self, index):
         if not self.is_record:
@@ -52,6 +56,8 @@ class TPatchFusionDataset(TPatchRecordDataset):
             valid = out['batch_pad_mask'][b].bool()
             role = out['batch_node_type'][b]
             historical = valid & ((role == 0) | (role == 1))
+            if self.include_future_x:
+                historical = historical | (valid & (role == 2))
             qmask = valid & out['batch_pred_mask'][b].bool()
             q = torch.unique(time[qmask], sorted=True)
             queries.append(q)

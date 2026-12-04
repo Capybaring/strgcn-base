@@ -25,6 +25,7 @@ class MTANQueryFusion(PatchQueryFusion):
         plugin_hidden=32,
         plugin_heads=4,
         kl_weight=0.001,
+        future_x_causal=False,
         **fusion_params,
     ):
         nn.Module.__init__(self)
@@ -93,8 +94,13 @@ class MTANQueryFusion(PatchQueryFusion):
         )
         if fusion_mode not in ("none", "mlp"):
             global_args["query_fusion_protocol"].update(self.fusion.protocol())
+        from .native_future import configure_future_x
+        configure_future_x(self, global_args, future_x_causal)
 
     def encode_queries(self, b):
+        if self.future_x_causal:
+            from .native_future import encode_future_x_queries
+            return encode_future_x_queries(self, b, self.core.query_dim)
         if self.mode == "input_graph":
             b = self.fusion.enhance_inputs(b, self.backbone_ids, len(self.target_ids))
         z = self.core.encode(
