@@ -70,22 +70,23 @@ FullExo 属于“预测起点已知未来协变量”的任务，因此 DAG 和�
 
 ```bash
 python -m pip install -r requirements-regular.txt
-run_root="results/regular_linear_$(date +%Y%m%d_%H%M%S)"
-for dataset in physionet mimic ushcn activity; do
-  python scripts/run_regular_baselines.py \
-    --config "config/TPatchQueryFusion/tpatch/${dataset}.yaml" \
-    --data-root ./data/tpatch-data \
-    --output "${run_root}/${dataset}" \
-    --models DAG CrossLinear XLinears \
-    --interpolation linear --mode FullExo --device cuda:1 --seed 3407 || break
-done
+bash scripts/run_regular_linear_all.sh
 ```
 
-`--data-root` 指向包含四个数据集子目录的根目录。每个数据集的三个模型结果分开保存到
-`${run_root}/${dataset}/{DAG,CrossLinear,XLinears}/`，训练日志为各模型的 `run.log`。
+脚本默认数据根目录为 `./data/tpatch-data`，可通过 `TPATCH_DATA_ROOT` 修改；该目录包含四个数据集子目录。
+例如：
+
+```bash
+TPATCH_DATA_ROOT=/path/to/tpatch-data bash scripts/run_regular_linear_all.sh --device cuda:1
+```
+
+支持通过 `RUN_ROOT` 指定新的结果根目录、`PYTHON` 指定 Python。额外命令行参数传给 Python 入口；
+例如 `bash scripts/run_regular_linear_all.sh --plan-only` 只生成配置，不启动训练。
+每个数据集的三个模型结果分开保存到
+`results/regular_linear_<时间戳>_<进程号>/<数据集>/<模型>/`，训练日志为各模型的 `run.log`。
 源配置的 batch size 为 physionet/mimic/activity=32、ushcn=192，命令均不覆盖。默认 `seq_len=96`、训练最多 30 轮，
 保留验证集提前停止。修改实验目录名即可重新运行。只验证生成配置可追加 `--plan-only`。
-若未来 X 无法提前获取，将命令中的 `--mode FullExo` 改为 `--mode HistExo`。
+若未来 X 无法提前获取，运行 `bash scripts/run_regular_linear_all.sh --mode HistExo`。
 
 ## 输出网格与未来真实点对齐
 
