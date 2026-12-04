@@ -34,7 +34,7 @@ DAG 始终保留原生 TC/CC；NoExo 时关闭外生相关分支，内部零占�
 `H+kΔ (k=0..ceil(F/Δ))`。额外右端格点用于覆盖原始查询的线性输出插值。
 所有时间先减去当前窗口起点，保留数据原生时间单位与 record 起点语义。
 
-输入统一采用 **LOCF（前值保持）**：只取格点时刻及之前的可用观测；相同时间值取均值；
+默认输入采用 **LOCF（前值保持，`--interpolation locf`）**：只取格点时刻及之前的可用观测；相同时间值取均值；
 首个观测之前填 0，单点保持，不反向填充。记录数据沿用原处理器的闭合末端规则；
 processed 窗口沿用右端不包含规则。历史 Y/X 只来自预测起点之前的历史角色节点。
 未来 Y 从不作为输入；填充值不生成监督标签，评价只使用原始有效 Y 掩码。
@@ -48,6 +48,62 @@ processed 窗口沿用右端不包含规则。历史 Y/X 只来自预测起点�
 FullExo 属于“预测起点已知未来协变量”的任务，因此 DAG 和全局预测头允许联合使用整段已知 X。
 若 X 只能随时间到达，必须选 HistExo，不能把实际未来测量宣称为提前已知信息。
 不使用规则化后的 Y 标签评分，也不对未来 Y 插值构造训练样本。
+
+## 四个记录数据集的线性插值
+
+增加 `--interpolation linear`，对 **physionet、mimic、ushcn、activity** 使用同一套
+窗口内线性输入插值。默认仍为 `locf`，已有实验命令行为不变。
+
+- 历史 Y/X：只用当前记录、当前窗口、预测起点之前的有效观测。按真实时间距离加权，
+  不按数组下标加权；相同时间的有效值取均值。
+- FullExo 未来 X：只用同窗口历史 X 及已声明提前可知的未来 X 插值。
+  线性插值可能使用格点之后的已知 X；前提仍是整段已知轨迹在预测起点可获取。
+- HistExo：不使用任何真实未来 X，只把历史 X 的末值延伸到预测区间。
+- 两端超出已选观测范围时保持端点值；单个有效观测保持常数；整列无观测填 0。
+  缺失观测不成为插值端点。线性模式可用较晚的历史观测补较早的历史格点，
+  是在预测起点对已知历史做离线规则化，不是逐观测到达的在线因果插值。
+- 未来 Y 不参与输入插值；原始 Y 标签及其掩码保持不变。数据划分、scaler、batch size、
+  seed、窗口长度、评价器均保持原协议。插值在加载 batch 时进行，不改写 `.pt`/`.npz` 文件，
+  无需事先生成四份插值数据。
+
+在仓库根目录运行下面命令，将依次运行 **4 数据集 × 3 模型 = 12 个实验**：
+
+```bash
+python -m pip install -r requirements-regular.txt
+run_root="results/regular_linear_$(date +%Y%m%d_%H%M%S)"
+for dataset in physionet mimic ushcn activity; do
+  python scripts/run_regular_baselines.py \
+    --config "config/TPatchQueryFusion/tpatch/${dataset}.yaml" \
+    --data-root ./data/tpatch-data \
+    --output "${run_root}/${dataset}" \
+    --models DAG CrossLinear XLinears \
+    --interpolation linear --mode FullExo --device cuda:1 --seed 3407 || break
+done
+```
+
+`--data-root` 指向包含四个数据集子目录的根目录。每个数据集的三个模型结果分开保存到
+`${run_root}/${dataset}/{DAG,CrossLinear,XLinears}/`，训练日志为各模型的 `run.log`。
+源配置的 batch size 为 physionet/mimic/activity=32、ushcn=192，命令均不覆盖。默认 `seq_len=96`、训练最多 30 轮，
+保留验证集提前停止。修改实验目录名即可重新运行。只验证生成配置可追加 `--plan-only`。
+若未来 X 无法提前获取，将命令中的 `--mode FullExo` 改为 `--mode HistExo`。
+
+## 输出网格与未来真实点对齐
+
+三个模型都强制执行第二步线性插值，与 `--interpolation` 的输入插值选择独立：
+
+`原始历史观测 → 规则输入网格 → 模型预测的规则未来网格 → 原始未来 Y 查询时间 → MSE`
+
+对未来查询时刻 t，找到包围它的预测格点 t_left、t_right，按真实时间比例计算：
+`y_hat(t) = (1-w)*y_hat_left + w*y_hat_right`，
+`w = (t-t_left)/(t_right-t_left)`。查询恰好落在格点时直接取该点预测。
+未来预测网格包含用于覆盖最后一个查询的右端格点，不需要把查询四舍五入到最近格点。
+超出预测网格的有效查询会报错，避免静默错位。
+
+这一步在模型 forward 内执行，**训练损失、验证选 checkpoint 和测试指标**全部使用对齐后的预测，
+梯度通过线性权重回传给两侧格点。只对原始有效未来 Y 查询计算误差；不插值真实未来 Y，
+不对补出来的规则 Y 标签计算 MSE，不按序号拼接预测与标签。多个 Y 按原 variable ID 映射，
+MSE 仍为项目已有的逐变量宏平均。`evaluation_protocol.json` 的 `regular_grid` 明确记录
+输入插值方式、`prediction_interpolation=linear` 和 `metric_alignment`。
 
 ## 统一训练、数据划分和指标
 

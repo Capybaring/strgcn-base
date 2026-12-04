@@ -63,6 +63,8 @@ class RegularForecast(nn.Module):
             out = torch.cat(outputs, -1)
             if self.future_fusion is not None:
                 out = self.future_fusion(torch.cat([out,f], -1))
+        # Both training and evaluation receive predictions at original Y times.
+        # Interpolate forecasts only; batch_value contains untouched supervision.
         result = out.new_zeros(batch_value.shape)
         for b in range(len(out)):
             for j, vid in enumerate(self.targets):

@@ -1,0 +1,50 @@
+{
+  "date": "2026-12-05",
+  "tests": {
+    "command": "OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python -m pytest tests/test_regular_linear_interpolation.py tests/test_regular_baselines.py -q",
+    "passed": 48
+  },
+  "datasets": [
+    "physionet",
+    "mimic",
+    "ushcn",
+    "activity"
+  ],
+  "models": [
+    "DAG",
+    "CrossLinear",
+    "XLinears"
+  ],
+  "validation": "CPU synthetic record fixtures: all 12 dataset/model combinations train for 1 epoch, 2 windows per split, seq_len=8, small model. Source batch sizes retained. Not a full real-data benchmark or CUDA training.",
+  "cuda": "cuda:1 propagation checked with plan-only for each dataset",
+  "input_interpolation": {
+    "option": "--interpolation linear",
+    "scope": "Within each original record/window; historical Y/X only before forecast origin; future X only when declared known",
+    "duplicate": "mean",
+    "endpoints": "hold",
+    "empty": "zero",
+    "default": "locf unchanged"
+  },
+  "output_alignment": {
+    "method": "Linear interpolation of predicted future grid to each original future Y timestamp",
+    "supervision": "Original Y values/masks only; no interpolated labels",
+    "stages": [
+      "train loss",
+      "validation checkpoint selection",
+      "test metrics"
+    ],
+    "numeric_test": "For grid times [3,3.5,4,4.5,5] and values [0,1,4,9,16], the query t=4.9 receives prediction 14.6 and gradient weights 0.2/0.8. Multi-target variable IDs and original-query macro MSE checked for all 3 models."
+  },
+  "preserved": {
+    "seed": 3407,
+    "batch_sizes": {
+      "physionet": 32,
+      "mimic": 32,
+      "ushcn": 192,
+      "activity": 32
+    },
+    "split_seed": 42,
+    "raw_files": "untouched",
+    "historical_results": "untouched"
+  }
+}

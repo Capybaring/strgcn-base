@@ -22,6 +22,8 @@ def parser():
     p.add_argument('--batch-size', type=int, help='Only override batch size when explicitly supplied')
     p.add_argument('--epochs', type=int, help='Otherwise retain source config epochs')
     p.add_argument('--seq-len', type=int, default=96)
+    p.add_argument('--interpolation', choices=['locf','linear'], default='locf',
+                   help='Regular-grid input filling: causal LOCF or window-local linear interpolation')
     p.add_argument('--mode', choices=['FullExo','HistExo','NoExo'], default='FullExo')
     p.add_argument('--native-history-only', action='store_true', help='Disable future MLP for CrossLinear/XLinears; requires HistExo or NoExo')
     p.add_argument('--data', type=Path, help='Override processed NPZ')
@@ -54,7 +56,7 @@ def main(argv=None):
             d['data_processor_params']['max_samples_per_split' if record else 'max_windows_per_split'] = a.max_samples_per_split
         known = d.get('dataset_params',{}).get('known_future_exogenous_var_ids','all')
         d['dataset_name'] = 'RegularGridDataset'
-        d['dataset_params'] = dict(seq_len=a.seq_len, use_exogenous=a.mode != 'NoExo',
+        d['dataset_params'] = dict(seq_len=a.seq_len, interpolation=a.interpolation, use_exogenous=a.mode != 'NoExo',
                                   known_future_exogenous_var_ids=known if a.mode == 'FullExo' else [])
         d['dataloader_params'].update(drop_last=False)
         c['model_config'] = dict(model_name=name,model_params=dict(future_fusion=not a.native_history_only))

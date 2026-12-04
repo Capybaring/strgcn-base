@@ -18,11 +18,38 @@ def previous_value(time, value, grid):
     return torch.where(index >= 0, value[index.clamp_min(0)], 0)
 
 
+def linear_value(time, value, grid):
+    """Linear interpolation inside selected observations; endpoint hold outside.
+
+    Only the caller's available observations are used. Duplicate times are
+    averaged; empty columns become zero and singleton columns remain constant.
+    """
+    keep = torch.isfinite(time) & torch.isfinite(value)
+    time, value = time[keep], value[keep]
+    if not len(time):
+        return value.new_zeros(grid.shape)
+    order = time.argsort(stable=True)
+    time, value = time[order], value[order]
+    unique, inverse, counts = torch.unique_consecutive(time, return_inverse=True, return_counts=True)
+    value = torch.zeros(len(unique), dtype=value.dtype).scatter_add_(0, inverse, value) / counts
+    if len(unique) == 1:
+        return value[0].expand_as(grid)
+    query = grid.clamp(unique[0], unique[-1])
+    right = torch.searchsorted(unique.contiguous(), query.contiguous()).clamp(1, len(unique)-1)
+    left = right-1
+    weight = ((query-unique[left])/(unique[right]-unique[left])).to(value.dtype)
+    return value[left]*(1-weight)+value[right]*weight
+
+
 class RegularGridDataset(TPatchRecordDataset):
-    def __init__(self, *args, seq_len=96, **kwargs):
+    def __init__(self, *args, seq_len=96, interpolation="locf", **kwargs):
         super().__init__(*args, **kwargs)
         if not isinstance(seq_len, int) or seq_len < 2:
             raise ValueError('seq_len must be an integer >= 2')
+        if interpolation not in ("locf", "linear"):
+            raise ValueError("interpolation must be locf or linear")
+        self.interpolation = interpolation
+        self.interpolate = linear_value if interpolation == "linear" else previous_value
         p = self.packet
         self.is_record = p.get('kind') == 'tpatch_records'
         self.history = p['history_native'] if self.is_record else p['history_seconds']
@@ -35,11 +62,16 @@ class RegularGridDataset(TPatchRecordDataset):
         self.global_args['regular_grid'] = dict(target_ids=self.targets, exogenous_ids=self.exo,
             seq_len=seq_len, pred_len=self.pred_len, history_native=self.history,
             duration_native=self.duration, step_native=self.history/seq_len,
-            history_fill='causal LOCF; duplicate mean; zero before first observation',
-            future_fill='declared known X only, causal LOCF with historical fallback',
+            interpolation=interpolation,
+            history_fill=('linear over historical observations only; duplicate mean; endpoint hold; empty zero'
+                          if interpolation == 'linear' else 'causal LOCF; duplicate mean; zero before first observation'),
+            future_fill=('linear over historical and declared known future X only; endpoint hold; empty zero'
+                         if interpolation == 'linear' else 'declared known X only, causal LOCF with historical fallback'),
             known_future_exogenous_var_ids=sorted(self.known_future_exogenous_var_ids),
             future_availability='declared known forecast trajectory available at forecast origin',
-            output_alignment='linear interpolation to original observed Y queries; no imputed labels')
+            output_alignment='linear interpolation to original observed Y queries; no imputed labels',
+            prediction_interpolation='linear',
+            metric_alignment='interpolate predictions to original future Y timestamps before train/valid/test loss; original labels and masks only')
 
     def __getitem__(self, index):
         if self.is_record:
@@ -69,13 +101,13 @@ class RegularGridDataset(TPatchRecordDataset):
             columns = []
             for vid in self.targets+self.exo:
                 take = hist & (ids == vid)
-                columns.append(previous_value(time[take], value[take], hg))
+                columns.append(self.interpolate(time[take], value[take], hg))
             future = []
             for vid in self.exo:
                 take = pad & (ids == vid) & ((hist & (role == 0)) | ((role == 2) &
                     (time >= self.history/self.scale) &
                     ((time <= self.duration/self.scale) if self.is_record else (time < self.duration/self.scale))))
-                future.append(previous_value(time[take], value[take], fg))
+                future.append(self.interpolate(time[take], value[take], fg))
             hs.append(torch.stack(columns, -1))
             fs.append(torch.stack(future, -1) if future else value.new_zeros(self.pred_len, 0))
             pos = torch.zeros(out['batch_value'].shape[1], dtype=torch.float64)

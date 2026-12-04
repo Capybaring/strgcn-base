@@ -395,3 +395,6 @@ COMPARE=1 BATCH_SIZE=32 bash scripts/run_input_graph_query_fusion.sh all all --d
 运行入口 `python scripts/run_regular_baselines.py --help`；默认 seed=3407，
 保留源配置 batch size，支持 `--device cuda:1`。详见目录 README 中的未来 X 可用性、
 规则化、数据划分、统一指标及 FullExo/HistExo/NoExo 对照说明。
+
+四个记录数据集支持 `--interpolation linear` 做窗口内线性输入插值，
+[批量运行命令及端点策略](models/regular/README.md#四个记录数据集的线性插值)见规则模型说明。
