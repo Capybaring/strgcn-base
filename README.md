@@ -30,6 +30,13 @@ This runs the three backbones on the four record datasets, excluding DIST.
 
 ### Joint Graph Transformer: selected graph and known future X
 
+For the TCN + dynamic-S-only variant with the fast observation decoder, run
+`BATCH_SIZE=32 bash scripts/run_tcn_s_graph.sh records --device cuda:2`.
+This completes all four FullExo datasets before all four NoExo datasets.
+It replaces the pre-graph MLP/mean summary with a shared causal TCN and last-valid
+readout, removes static variable bias R, and retains node identities, S and Top-K.
+See the [TCN variant and comparison guide (中文)](docs/TCN_S_GRAPH_zh.md).
+
 `JointGraphTransformer` v4 retains value/time/variable node encoding, forms a
 window-specific X-by-Y association matrix from mean-pooled node MLP features,
 and selects Top-K exogenous variables per endogenous variable (default K=2).

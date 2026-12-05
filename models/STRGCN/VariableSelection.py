@@ -8,6 +8,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from .SparseRelations import RelationGroup
+from .VariableTCN import VariableTCN
 
 
 def mean_variable_pool(history, ids):
@@ -38,18 +39,25 @@ class VariableSelectionContext:
 
 
 class VariableAssociation(nn.Module):
-    def __init__(self, dim, num_vars, top_k):
+    def __init__(self, dim, num_vars, top_k, encoder='mlp_mean', tcn_layers=8, tcn_kernel_size=3):
         super().__init__()
+        if encoder not in ('mlp_mean', 'tcn'):
+            raise ValueError('association_encoder must be mlp_mean or tcn')
+        self.encoder_type = encoder
         self.num_vars, self.top_k = num_vars, top_k
-        self.feature = nn.Sequential(
+        self.feature = (VariableTCN(dim, tcn_layers, tcn_kernel_size) if encoder == 'tcn' else nn.Sequential(
             nn.LayerNorm(dim), nn.Linear(dim, dim), nn.SiLU(), nn.Linear(dim, dim)
-        )
+        ))
         self.norm = nn.LayerNorm(dim)
         self.source = nn.Linear(dim, dim, bias=False)
         self.receiver = nn.Linear(dim, dim, bias=False)
 
-    def forward(self, h0, ids, roles, identity, exogenous_ids=None, optimized=False):
-        if optimized:
+    def forward(self, h0, ids, roles, identity, exogenous_ids=None, optimized=False, times=None):
+        if self.encoder_type == 'tcn':
+            if times is None:
+                raise ValueError('TCN variable features require real observation times')
+            features, present = self.feature(h0, ids, times, identity)
+        elif optimized:
             # Variable IDs already index a known schema: no unique/sort needed.
             encoded = self.feature(h0)
             dtype = torch.float64 if encoded.dtype == torch.float64 else torch.float32

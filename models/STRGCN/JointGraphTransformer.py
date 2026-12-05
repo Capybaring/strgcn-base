@@ -224,6 +224,9 @@ class JointGraphTransformer(nn.Module):
         include_future_x=True,
         decoder_association=True,
         optimize_observation=True,
+        association_encoder='mlp_mean',
+        tcn_layers=8,
+        tcn_kernel_size=3,
     ):
         super().__init__()
         if c_in != 1 or c_out != 1:
@@ -320,7 +323,8 @@ class JointGraphTransformer(nn.Module):
         )
         self.association = None
         if selection_top_k is not None:
-            self.association = VariableAssociation(hid_dim, self.num_vars, selection_top_k)
+            self.association = VariableAssociation(hid_dim, self.num_vars, selection_top_k,
+                association_encoder, tcn_layers, tcn_kernel_size)
             for layer in self.layers:
                 layer.enable_association()
             self.query_decoder.enable_association()
@@ -405,13 +409,24 @@ class JointGraphTransformer(nn.Module):
                     association_bias='differentiable score added in graph encoder only; no decoder association bias or selection',
                     decoder_relations='all valid encoded history Y/X and declared known future X observations; no target-time cutoff; no association mask/bias; no target-to-target attention',
                 )
+            result['association_encoder'] = self.association.encoder_type
+            if self.association.encoder_type == 'tcn':
+                result.update(
+                    architecture='joint observation graph with TCN variable association features',
+                    association='shared causal TCN per time-sorted variable; last valid position; scaled X/Y scores',
+                    encoder_mean_pooling=False, variable_pooling_stages=int(self.memory_level == 'variable'),
+                    mean_pooling=self.memory_level == 'variable',
+                    tcn_layers=len(self.association.feature.blocks),
+                    tcn_receptive_field_observations=self.association.feature.receptive_field,
+                    tcn_input='existing value + real-time + variable node encoding; no interpolation or extra delta-time',
+                )
         return result
 
     def _encode_selected(self, values, times, ids, roles):
         valid = torch.ones_like(ids, dtype=torch.bool)
         h0 = self.encoder(values[..., None]) + time_features(self.time_embedding, times, valid) + self.variable(ids)
         context = self.association(h0[0], ids[0], roles[0], self.variable.weight, self.exogenous_ids,
-                                   optimized=self.optimized_observation)
+                                   optimized=self.optimized_observation, times=times[0])
         if not ids.numel():
             return h0, context
         # Keep original RNG assignment if stochastic attention dropout is used.
