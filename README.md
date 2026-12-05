@@ -30,6 +30,12 @@ This runs the three backbones on the four record datasets, excluding DIST.
 
 ### Joint Graph Transformer: selected graph and known future X
 
+The restored MLP/mean + R + S fast observation model uses
+`INPUT_MODE=NoExo BATCH_SIZE=32 bash scripts/run_mlp_r_graph.sh records --device cuda:2`
+to add the Y-history-only control to existing FullExo results. Omit INPUT_MODE
+to run every FullExo dataset first, followed by every NoExo dataset.
+See the [restored model and ablation guide (中文)](docs/MLP_R_GRAPH_zh.md).
+
 For the TCN + dynamic-S-only variant with the fast observation decoder, run
 `BATCH_SIZE=32 bash scripts/run_tcn_s_graph.sh records --device cuda:2`.
 This completes all four FullExo datasets before all four NoExo datasets.
