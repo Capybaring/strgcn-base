@@ -28,19 +28,21 @@ BATCH_SIZE=32 bash scripts/run_native_future_backbones.sh all records --device c
 
 This runs the three backbones on the four record datasets, excluding DIST.
 
-### Joint Graph Transformer: historical-only complete network
+### Joint Graph Transformer: selected graph and known future X
 
-`JointGraphTransformer` combines content, time and variable relations in one
-graph attention operation. It encodes historical X/Y observations only, uses
-no future-X inputs or future-Y graph tokens. The v3 model uses one configurable
-joint encoder layer, learned attention pooling into one token per observed
-variable, a target-time/variable query cross-attention decoder and a per-target
-MLP, with no mean pooling or global skip mixing. Set `MEMORY_LEVEL=observation`
-to retain the v2 decoder over all historical observation states.
-See the [model equations and run guide (中文)](docs/JOINT_GRAPH_TRANSFORMER_zh.md).
+`JointGraphTransformer` v4 retains value/time/variable node encoding, forms a
+window-specific X-by-Y association matrix from mean-pooled node MLP features,
+and selects Top-K exogenous variables per endogenous variable (default K=2).
+Graph attention retains variable bias and direct time masks, removes the extra
+time bias, and adds a differentiable association score. Final observation states
+are mean-pooled per variable; target queries reuse the selection and scores.
+Declared known future X is enabled by default, matching the FullExo availability
+of the regular and irregular-MLP baselines. Future Y values are never inputs.
+Window-level selection and whole known-X summaries do not imply strict node-level
+causality or causal discovery. See the [v4 equations and run guide (中文)](docs/SELECTED_JOINT_GRAPH_zh.md).
 
 ```bash
-BATCH_SIZE=32 bash scripts/run_joint_graph_transformer.sh all --device cuda:1
+BATCH_SIZE=32 TOP_K=2 bash scripts/run_joint_graph_transformer.sh records --device cuda:1
 ```
 
 Optional historical masked mean/std RevIN (disabled by default):

@@ -1,8 +1,9 @@
-"""Joint historical graph encoder, variable memories and target-query decoding.
+"""Selected observation graph, variable means and relation-guided decoding.
 
 Forecast target rows remain in the batch for loss alignment, but never become
 historical encoder nodes or decoder keys/values. Only target time/variable
-coordinates initialize decoder queries; future X/Y values are never inputs.
+coordinates initialize decoder queries. Declared known future X may be inputs;
+future Y values are never inputs. selection_top_k=None retains the legacy path.
 """
 
 import math
@@ -16,6 +17,9 @@ from .MaskedRevIN import MaskedRevIN
 from .STRGCNDirect import joint_sparse_plan, time_features
 from .TimeEmbedding import TimeEmbedding
 from .VariableHistoryEncoder import VariableHistoryEncoder
+from .VariableSelection import (
+    MeanVariablePool, VariableAssociation, append_association, selected_joint_plan,
+)
 
 
 class JointObservationLayer(GraphAttentionLayer):
@@ -27,6 +31,17 @@ class JointObservationLayer(GraphAttentionLayer):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, relations=(2,), **kwargs)
+
+    def enable_association(self):
+        self.association_strength = nn.Parameter(torch.ones(self.num_heads))
+
+    def _qkv(self, h, p, ids, index, window_state=None):
+        q, k, v = super()._qkv(h, p, ids, index)
+        if window_state is not None:
+            q, k, v = append_association(
+                q, k, v, ids, ids, window_state, self.association_strength
+            )
+        return q, k, v
 
     def _select_receivers(self, out, h, valid, node_type, receiver_mask=None):
         if receiver_mask is not None:
@@ -56,6 +71,61 @@ class TargetQueryDecoder(GraphAttentionLayer):
             **kwargs,
         )
         self.norm_history = nn.LayerNorm(dim) if use_norm else nn.Identity()
+
+    def enable_association(self):
+        self.association_strength = nn.Parameter(torch.ones(self.num_heads))
+
+    def forward_selected(self, queries, memory, target_ids, memory_ids, context, chunk_size):
+        """FullExo readout: all selected known-X times, without a target-time cutoff."""
+        q = self._heads(self.q_proj[0](self.norm_attention(queries))) / math.sqrt(self.head_dim)
+        normalized = self.norm_history(memory)
+        k = self._heads(self.k_proj[0](normalized))
+        v = self._heads(self.v_proj[0](normalized))
+        q, k, v = append_association(
+            q, k, v, target_ids, memory_ids, context, self.association_strength
+        )
+        allowed = (~context.exogenous[memory_ids[0]])[None, :].expand(queries.shape[1], -1)
+        allowed = allowed | context.selected[memory_ids[0]][:, target_ids[0]].T
+        messages = []
+        for start in range(0, queries.shape[1], chunk_size):
+            stop = min(start + chunk_size, queries.shape[1])
+            mask = allowed[start:stop][None, None]
+
+            def attend(qq, kk, vv, mask=mask):
+                dtype = qq.dtype
+                if qq.device.type == 'cuda' and self.attention_dtype != 'float32':
+                    name = self.attention_dtype
+                    if name == 'auto':
+                        with torch.cuda.device(qq.device):
+                            name = 'bfloat16' if torch.cuda.is_bf16_supported() else 'float16'
+                    qq, kk, vv = (a.to(getattr(torch, name)) for a in (qq, kk, vv))
+                probability = self.attention_dropout if self.training else 0.
+                if self.backend == 'sdpa':
+                    result = torch.nn.functional.scaled_dot_product_attention(
+                        qq, kk, vv, attn_mask=mask, dropout_p=probability, scale=1.
+                    )
+                else:
+                    logits = (qq @ kk.transpose(-1, -2)).masked_fill(~mask, -torch.inf)
+                    logits = torch.where(mask.any(-1, keepdim=True), logits, 0.)
+                    weights = torch.where(mask, logits.softmax(-1), 0.)
+                    weights = torch.nn.functional.dropout(weights, probability, self.training)
+                    result = weights @ vv
+                return result[..., :self.head_dim].to(dtype)
+
+            if memory.shape[1]:
+                args = (q[:, :, start:stop], k, v)
+                result = checkpoint(attend, *args, use_reentrant=False) if (
+                    self.checkpoint_attention and self.training and torch.is_grad_enabled()
+                ) else attend(*args)
+                result = result.transpose(1, 2).reshape(1, stop-start, -1)
+                message = self.out_proj[0](result)
+                message = torch.where(mask[:, 0].any(-1)[..., None], message, 0.)
+            else:
+                message = torch.zeros_like(queries[:, start:stop]) + (q.sum()+k.sum()+v.sum())*0
+            messages.append(message)
+        message = torch.cat(messages, 1) if messages else torch.zeros_like(queries)
+        out = queries + self.dropout(message)
+        return out + self.dropout(self.ffn(self.norm_ffn(out)))
 
     def forward(self, queries, history, times, target_times, chunk_size):
         order = torch.argsort(times, dim=-1, stable=True)
@@ -124,7 +194,7 @@ class JointGraphTransformer(nn.Module):
         attention_backend="sdpa",
         attention_dtype="float32",
         attention_dropout=0.0,
-        use_time_bias=True,
+        use_time_bias=False,
         use_variable_bias=True,
         time_bias_init=1.0,
         variable_bias_init=0.01,
@@ -135,6 +205,8 @@ class JointGraphTransformer(nn.Module):
         use_revin=False,
         revin_eps=1e-5,
         memory_level="variable",
+        selection_top_k=2,
+        include_future_x=True,
     ):
         super().__init__()
         if c_in != 1 or c_out != 1:
@@ -147,11 +219,26 @@ class JointGraphTransformer(nn.Module):
             raise ValueError("Use rbf, rope or transformer time embeddings")
         if memory_level not in ("variable", "observation"):
             raise ValueError("memory_level must be variable or observation")
+        if selection_top_k is not None and (
+            not isinstance(selection_top_k, int) or isinstance(selection_top_k, bool) or selection_top_k < 1
+        ):
+            raise ValueError("selection_top_k must be a positive integer or None for legacy mode")
+        if selection_top_k is not None and use_time_bias:
+            raise ValueError("Selected graph uses node time encoding, not attention time bias")
+        if not isinstance(include_future_x, bool):
+            raise ValueError("include_future_x must be boolean")
+        if selection_top_k is None and include_future_x:
+            raise ValueError("Legacy graph requires include_future_x=False")
         global_args = global_args or {}
         self.num_vars = num_vars or global_args.get("num_of_vals")
         if not self.num_vars:
             raise ValueError("Supply num_vars or global_args[num_of_vals]")
         self.hid_dim, self.receiver_chunk_size = hid_dim, receiver_chunk_size
+        self.selection_top_k, self.include_future_x = selection_top_k, include_future_x
+        exogenous_ids = exogenous_var_indices
+        if exogenous_ids is None:
+            exogenous_ids = global_args.get('exogenous_var_indices')
+        self.register_buffer('exogenous_ids', None if exogenous_ids is None else torch.as_tensor(exogenous_ids, dtype=torch.long), persistent=False)
         self.use_revin = use_revin
         self.revin = MaskedRevIN(self.num_vars, revin_eps)
         self.encoder = nn.Linear(1, hid_dim, bias=use_bias)
@@ -203,12 +290,18 @@ class JointGraphTransformer(nn.Module):
         )
         self.memory_level = memory_level
         self.history_encoder = (
-            VariableHistoryEncoder(hid_dim, use_bias, use_norm)
+            (MeanVariablePool() if selection_top_k is not None else VariableHistoryEncoder(hid_dim, use_bias, use_norm))
             if memory_level == "variable" else None
         )
+        self.association = None
+        if selection_top_k is not None:
+            self.association = VariableAssociation(hid_dim, self.num_vars, selection_top_k)
+            for layer in self.layers:
+                layer.enable_association()
+            self.query_decoder.enable_association()
 
     def protocol(self):
-        return {
+        result = {
             "architecture": (
                 "joint observation Graph Transformer v3 variable-memory query decoder"
                 if self.memory_level == "variable"
@@ -258,9 +351,43 @@ class JointGraphTransformer(nn.Module):
                 "forecast_origin": "all targets at or after latest history when enabled",
             },
         }
+        if self.association is not None:
+            result.update(
+                architecture='selected joint observation Graph Transformer v4',
+                encoder_nodes=('historical X/Y and declared known future X; no Y forecast tokens'
+                               if self.include_future_x else 'historical X/Y only; no forecast tokens'),
+                relations='Top-K X->Y; other directions unchanged; direct graph edges source_time <= receiver_time',
+                selection_top_k=self.selection_top_k,
+                association='mean of per-node MLP features; sample-specific scaled X/Y dot products; stable top-K per Y',
+                association_inputs='historical Y and all available known X in the window',
+                association_bias='differentiable score added in graph attention and query attention, separately learned head strengths',
+                selection_semantics='predictive association, not causal discovery; direct X->Y edges only, indirect paths remain',
+                strict_node_causality=False,
+                variable_pooling_stages=2 if self.memory_level == 'variable' else 1,
+                history_aggregation='arithmetic mean of final states per observed variable' if self.memory_level == 'variable' else 'all final observation states',
+                mean_pooling=True,
+                future_x='all declared known future X; forecast-origin known-trajectory assumption' if self.include_future_x else 'disabled',
+                decoder_relations='all Y memories plus selected X memories; no target-time cutoff on known X; association bias; no target-to-target attention',
+            )
+        return result
+
+    def _encode_selected(self, values, times, ids, roles):
+        valid = torch.ones_like(ids, dtype=torch.bool)
+        h0 = self.encoder(values[..., None]) + time_features(self.time_embedding, times, valid) + self.variable(ids)
+        context = self.association(h0[0], ids[0], roles[0], self.variable.weight, self.exogenous_ids)
+        if not ids.numel():
+            return h0, context
+        plan = selected_joint_plan(times, ids, roles, context)
+        h = h0
+        for layer in self.layers:
+            h = layer(h, None, ids, None, valid, times, roles, self.receiver_chunk_size,
+                      sparse_plan=plan, window_state=context)
+        return h, context
 
     def encode_observations(self, values, times, ids, roles):
         """Encode one sample's actual observed rows, never future Y labels."""
+        if self.association is not None:
+            return self._encode_selected(values, times, ids, roles)[0]
         valid = torch.ones_like(ids, dtype=torch.bool)
         p = time_features(self.time_embedding, times, valid)
         h0 = self.encoder(values[..., None]) + p + self.variable(ids)
@@ -280,7 +407,7 @@ class JointGraphTransformer(nn.Module):
             )
         return h
 
-    def forecast_from_observations(self, h, times, ids, target_times, target_ids):
+    def forecast_from_observations(self, h, times, ids, target_times, target_ids, context=None):
         # Source variable identities already participate in historical encoding.
         # Decoder queries use only desired output time/variable coordinates.
         target_time = time_features(
@@ -289,6 +416,16 @@ class JointGraphTransformer(nn.Module):
             torch.ones_like(target_times[None], dtype=torch.bool),
         )[0]
         queries = target_time + self.variable(target_ids)
+        if context is not None:
+            if self.memory_level == 'variable':
+                h, memory_ids = self.history_encoder(h, ids)
+            else:
+                memory_ids = ids
+            decoded = self.query_decoder.forward_selected(
+                queries[None], h[None], target_ids[None], memory_ids[None], context,
+                self.receiver_chunk_size,
+            )[0]
+            return self.readout(decoded).squeeze(-1)
         if self.memory_level == "variable":
             # A variable token summarizes the whole window, including graph
             # messages from other variables. It becomes available at the global
@@ -351,14 +488,17 @@ class JointGraphTransformer(nn.Module):
         target = valid & batch_pred_mask.bool()
         if not torch.equal(target, valid & (batch_node_type == 3)):
             raise ValueError("Forecast targets must be exactly future endogenous rows")
-        observed = valid & ((batch_node_type == 0) | (batch_node_type == 1))
+        historical = valid & ((batch_node_type == 0) | (batch_node_type == 1))
+        observed = historical | (valid & (batch_node_type == 2) & self.include_future_x)
         values = torch.where(observed, batch_value, 0)
         times = torch.where(observed | target, batch_timestamp, 0)
         ids = torch.where(valid, batch_var_idx, 0).long()
         if not torch.isfinite(values).all() or not torch.isfinite(times).all():
             raise ValueError("Known values and valid timestamps must be finite")
         if self.use_revin:
-            values, revin_stats = self.revin.normalize(values, ids, observed)
+            _, revin_stats = self.revin.normalize(values, ids, historical)
+            values = (values - revin_stats['mean'].gather(1, ids)) / revin_stats['scale'].gather(1, ids)
+            values = torch.where(observed, values, 0).to(batch_value.dtype)
         output = torch.zeros_like(values)
         for b in range(len(values)):
             source = torch.where(observed[b])[0]
@@ -366,15 +506,27 @@ class JointGraphTransformer(nn.Module):
             if not len(destinations):
                 continue
             if (
+                self.association is not None and historical[b].any()
+                and times[b, destinations].min() < times[b, historical[b]].max()
+            ):
+                raise ValueError("Whole-window selection requires targets at or after all historical observations")
+            if (
                 self.use_revin
-                and len(source)
-                and times[b, destinations].min() < times[b, source].max()
+                and historical[b].any()
+                and times[b, destinations].min() < times[b, historical[b]].max()
             ):
                 raise ValueError(
                     "Full-history RevIN requires forecast times at or after all "
                     "historical observations; earlier queries need prefix statistics"
                 )
-            if len(source):
+            context = None
+            if self.association is not None:
+                encoded, context = self._encode_selected(
+                    values[b, source][None], times[b, source][None], ids[b, source][None],
+                    batch_node_type[b, source][None],
+                )
+                encoded = encoded[0]
+            elif len(source):
                 encoded = self.encode_observations(
                     values[b, source][None],
                     times[b, source][None],
@@ -389,6 +541,7 @@ class JointGraphTransformer(nn.Module):
                 ids[b, source],
                 times[b, destinations],
                 ids[b, destinations],
+                context=context,
             )
             output[b, destinations] = prediction
         if self.use_revin:

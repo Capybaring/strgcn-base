@@ -23,6 +23,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def model(**kwargs):
     torch.manual_seed(31)
+    kwargs.setdefault("selection_top_k", None)
+    kwargs.setdefault("include_future_x", False)
+    kwargs.setdefault("use_time_bias", True)
     return JointGraphTransformer(
         num_vars=3, hid_dim=8, node_dim=4, num_heads=2, dropout=0.0, **kwargs
     )
@@ -267,18 +270,20 @@ def test_target_queries_are_independent_and_decoder_masks_later_history():
     torch.testing.assert_close(actual, before[:, chosen], atol=2e-6, rtol=2e-5)
 
 
-def test_all_configs_use_one_joint_layer_and_no_future_x():
+def test_all_configs_use_selected_graph_and_known_future_x():
     paths = list((ROOT / "config/JointGraphTransformer").glob("*/*.yaml"))
     assert len(paths) == 17
     for path in paths:
         c = yaml.safe_load(path.read_text())
         assert (
-            c["data_config"]["dataset_params"]["known_future_exogenous_var_ids"] == []
+            c["data_config"]["dataset_params"]["known_future_exogenous_var_ids"] == "all"
         )
         p = c["model_config"]["model_params"]
         assert c["model_config"]["model_name"] == "JointGraphTransformer"
         assert p["n_layer"] == 1
         assert p["memory_level"] == "variable"
+        assert p["selection_top_k"] == 2 and p["include_future_x"] is True
+        assert p["use_time_bias"] is False
         assert p["use_revin"] is False and p["revin_eps"] == 1e-5
         assert "n_cross_layer" not in p and "rolling_window_size" not in p
 
@@ -337,7 +342,7 @@ def test_launcher_selects_datasets_depth_device_and_batch(tmp_path, selection, c
 
 @pytest.mark.parametrize("revin", [False, True])
 @pytest.mark.parametrize("memory", ["variable", "observation"])
-def test_all_five_datasets_train_and_export_history_only_protocol(tmp_path, revin, memory):
+def test_all_five_datasets_train_and_export_known_future_protocol(tmp_path, revin, memory):
     for dataset in ("activity", "mimic", "physionet", "ushcn"):
         make_data(tmp_path, dataset)
     path = tmp_path / "DIST.npz"
@@ -384,15 +389,16 @@ def test_all_five_datasets_train_and_export_history_only_protocol(tmp_path, revi
         assert row["memory_level"] == memory
         results = out / row["dataset"] / "results"
         protocol = json.loads((results / "evaluation_protocol.json").read_text())
-        assert protocol["known_future_exogenous_var_ids"] == []
-        assert protocol["forecast_inputs"] == "Y_history_and_X_history"
+        assert protocol["known_future_exogenous_var_ids"]
+        assert protocol["forecast_inputs"] == "Y_history_X_history_and_known_future"
         assert protocol["graph_operator"]["forecast_queries_in_encoder"] is False
         graph = protocol["graph_operator"]
         assert graph["encoder_layers"] == 1 and graph["decoder_layers"] == 1
         assert (
             graph["total_layers"] == 2 and graph["forecast_queries_in_decoder"] is True
         )
-        assert graph["mean_pooling"] is False and graph["global_skip_mix"] is False
+        assert graph["mean_pooling"] is True and graph["global_skip_mix"] is False
+        assert graph["selection_top_k"] == 2 and graph["use_time_bias"] is False
         assert graph["revin"]["enabled"] is revin
         assert graph["memory_level"] == memory
         mask = np.load(results / "test_y_mask.npy").astype(bool)
@@ -413,7 +419,8 @@ def test_processed_dag_cli_forces_history_only_even_with_copied_config(
     c["data_config"]["data_processor_params"].update(
         history_len=7, forecast_len=3, target_names=["Y"]
     )
-    c["model_config"]["model_params"].update(hid_dim=8, node_dim=4, num_heads=2, use_revin=True)
+    c["model_config"]["model_params"].update(hid_dim=8, node_dim=4, num_heads=2, use_revin=True,
+        selection_top_k=None, include_future_x=False, use_time_bias=True)
     c["train_config"]["trainer_params"]["max_epoch_num"] = 1
     config = tmp_path / "config.yaml"
     config.write_text(yaml.safe_dump(c))

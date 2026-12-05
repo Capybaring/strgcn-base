@@ -144,6 +144,7 @@ def test_common_encoding_scores_and_y_messages_match_full_model(embedding, biase
     )
     full = (
         JointGraphTransformer(
+            selection_top_k=None, include_future_x=False,
             num_vars=3,
             hid_dim=8,
             num_heads=2,

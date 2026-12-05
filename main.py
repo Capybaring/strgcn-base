@@ -71,9 +71,8 @@ def main(args):
     train_config = config_all["train_config"]
     model_config = config_all["model_config"]
     data_config = config_all["data_config"]
-    if model_config['model_name'] == 'JointGraphTransformer':
-        # This architecture always forecasts from historical X/Y only, even
-        # when a copied dataset configuration enables known future covariates.
+    if model_config['model_name'] == 'JointGraphTransformer' and not model_config['model_params'].get('include_future_x', True):
+        # History-only/legacy ablations must not expose real future covariates.
         data_config['dataset_params'] = dict(
             data_config.get('dataset_params', {}), known_future_exogenous_var_ids=[])
     profile_steps = getattr(args, 'profile_steps', 0)
@@ -465,8 +464,12 @@ def main(args):
                     parameter_count=sum(param.numel() for param in model.parameters()))
             if model_config['model_name'] == 'JointGraphTransformer':
                 protocol['graph_operator'] = model.protocol()
-                protocol['known_future_exogenous_var_ids'] = []
-                protocol['forecast_inputs'] = ('Y_history_and_X_history' if train_dataset.use_exogenous else 'Y_history_only')
+                protocol['known_future_exogenous_var_ids'] = sorted(train_dataset.known_future_exogenous_var_ids)
+                protocol['forecast_inputs'] = ('Y_history_only' if not train_dataset.use_exogenous else
+                    'Y_history_X_history_and_known_future' if train_dataset.known_future_exogenous_var_ids else
+                    'Y_history_and_X_history')
+                protocol['relation_scope'] = ('selected_window_graph_known_X' if model.selection_top_k is not None else
+                    'joint_causal_historical_observations_only')
             with open(os.path.join(result_save_dir_path, 'evaluation_protocol.json'), 'w') as f:
                 json.dump(protocol, f, indent=2, ensure_ascii=False, allow_nan=False)
             standard_results = dict(best_validation=best_eval_result, test=test_result,
@@ -539,8 +542,12 @@ def main(args):
                 )
             if model_config['model_name'] == 'JointGraphTransformer':
                 protocol['graph_operator'] = model.protocol()
-                protocol['known_future_exogenous_var_ids'] = []
-                protocol['forecast_inputs'] = ('Y_history_and_X_history' if train_dataset.use_exogenous else 'Y_history_only')
+                protocol['known_future_exogenous_var_ids'] = sorted(train_dataset.known_future_exogenous_var_ids)
+                protocol['forecast_inputs'] = ('Y_history_only' if not train_dataset.use_exogenous else
+                    'Y_history_X_history_and_known_future' if train_dataset.known_future_exogenous_var_ids else
+                    'Y_history_and_X_history')
+                protocol['relation_scope'] = ('selected_window_graph_known_X' if model.selection_top_k is not None else
+                    'joint_causal_historical_observations_only')
             if not is_record:
                 protocol.update(dataset=global_args['dataset_name'],
                     history_seconds=packet['history_seconds'],
