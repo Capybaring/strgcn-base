@@ -65,7 +65,8 @@ def test_encoder_and_random_initialization_unchanged_and_point_keys_not_pooled()
         'batch_value', 'batch_timestamp', 'batch_var_idx', 'batch_node_type')]
     a, ca = associated._encode_selected(values, times, ids, roles)
     b, cb = plain._encode_selected(values, times, ids, roles)
-    torch.testing.assert_close(a, b, rtol=0, atol=0)
+    # Merged attention groups can choose different floating-point kernel shapes.
+    torch.testing.assert_close(a, b, rtol=2e-5, atol=2e-6)
     torch.testing.assert_close(ca.scores, cb.scores, rtol=0, atol=0)
     assert torch.equal(ca.selected, cb.selected)
     observed_keys = []

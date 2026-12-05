@@ -19,6 +19,7 @@ from .TimeEmbedding import TimeEmbedding
 from .VariableHistoryEncoder import VariableHistoryEncoder
 from .VariableSelection import (
     MeanVariablePool, VariableAssociation, append_association, selected_joint_plan,
+    compact_selected_joint_plan,
 )
 
 
@@ -75,7 +76,8 @@ class TargetQueryDecoder(GraphAttentionLayer):
     def enable_association(self):
         self.association_strength = nn.Parameter(torch.ones(self.num_heads))
 
-    def forward_selected(self, queries, memory, target_ids, memory_ids, context, chunk_size):
+    def forward_selected(self, queries, memory, target_ids, memory_ids, context, chunk_size,
+                         optimize_plain=False):
         """Forecast-origin readout; context=None disables all decoder selection/bias.
 
         Both paths preserve access to the declared known-X trajectory, including
@@ -86,7 +88,8 @@ class TargetQueryDecoder(GraphAttentionLayer):
         k = self._heads(self.k_proj[0](normalized))
         v = self._heads(self.v_proj[0](normalized))
         if context is None:
-            allowed = torch.ones(queries.shape[1], memory.shape[1], dtype=torch.bool, device=queries.device)
+            allowed = None if optimize_plain else torch.ones(
+                queries.shape[1], memory.shape[1], dtype=torch.bool, device=queries.device)
         else:
             q, k, v = append_association(
                 q, k, v, target_ids, memory_ids, context, self.association_strength
@@ -96,7 +99,7 @@ class TargetQueryDecoder(GraphAttentionLayer):
         messages = []
         for start in range(0, queries.shape[1], chunk_size):
             stop = min(start + chunk_size, queries.shape[1])
-            mask = allowed[start:stop][None, None]
+            mask = None if allowed is None else allowed[start:stop][None, None]
 
             def attend(qq, kk, vv, mask=mask):
                 dtype = qq.dtype
@@ -112,9 +115,13 @@ class TargetQueryDecoder(GraphAttentionLayer):
                         qq, kk, vv, attn_mask=mask, dropout_p=probability, scale=1.
                     )
                 else:
-                    logits = (qq @ kk.transpose(-1, -2)).masked_fill(~mask, -torch.inf)
-                    logits = torch.where(mask.any(-1, keepdim=True), logits, 0.)
-                    weights = torch.where(mask, logits.softmax(-1), 0.)
+                    logits = qq @ kk.transpose(-1, -2)
+                    if mask is None:
+                        weights = logits.softmax(-1)
+                    else:
+                        logits = logits.masked_fill(~mask, -torch.inf)
+                        logits = torch.where(mask.any(-1, keepdim=True), logits, 0.)
+                        weights = torch.where(mask, logits.softmax(-1), 0.)
                     weights = torch.nn.functional.dropout(weights, probability, self.training)
                     result = weights @ vv
                 return result[..., :self.head_dim].to(dtype)
@@ -126,7 +133,8 @@ class TargetQueryDecoder(GraphAttentionLayer):
                 ) else attend(*args)
                 result = result.transpose(1, 2).reshape(1, stop-start, -1)
                 message = self.out_proj[0](result)
-                message = torch.where(mask[:, 0].any(-1)[..., None], message, 0.)
+                if mask is not None:
+                    message = torch.where(mask[:, 0].any(-1)[..., None], message, 0.)
             else:
                 message = torch.zeros_like(queries[:, start:stop]) + (q.sum()+k.sum()+v.sum())*0
             messages.append(message)
@@ -215,6 +223,7 @@ class JointGraphTransformer(nn.Module):
         selection_top_k=2,
         include_future_x=True,
         decoder_association=True,
+        optimize_observation=True,
     ):
         super().__init__()
         if c_in != 1 or c_out != 1:
@@ -237,6 +246,8 @@ class JointGraphTransformer(nn.Module):
             raise ValueError("include_future_x must be boolean")
         if not isinstance(decoder_association, bool):
             raise ValueError("decoder_association must be boolean")
+        if not isinstance(optimize_observation, bool):
+            raise ValueError("optimize_observation must be boolean")
         if not decoder_association and (memory_level != 'observation' or selection_top_k is None):
             raise ValueError("Plain observation decoder requires memory_level=observation and a selected encoder")
         if selection_top_k is None and include_future_x:
@@ -248,6 +259,7 @@ class JointGraphTransformer(nn.Module):
         self.hid_dim, self.receiver_chunk_size = hid_dim, receiver_chunk_size
         self.selection_top_k, self.include_future_x = selection_top_k, include_future_x
         self.decoder_association = decoder_association
+        self.optimized_observation = optimize_observation and not decoder_association
         exogenous_ids = exogenous_var_indices
         if exogenous_ids is None:
             exogenous_ids = global_args.get('exogenous_var_indices')
@@ -385,6 +397,7 @@ class JointGraphTransformer(nn.Module):
                 decoder_mean_pooling=self.memory_level == 'variable',
                 decoder_association=self.decoder_association,
                 decoder_mode='associated' if self.decoder_association else 'observation',
+                optimized_observation=self.optimized_observation,
             )
             if not self.decoder_association:
                 result.update(
@@ -397,10 +410,15 @@ class JointGraphTransformer(nn.Module):
     def _encode_selected(self, values, times, ids, roles):
         valid = torch.ones_like(ids, dtype=torch.bool)
         h0 = self.encoder(values[..., None]) + time_features(self.time_embedding, times, valid) + self.variable(ids)
-        context = self.association(h0[0], ids[0], roles[0], self.variable.weight, self.exogenous_ids)
+        context = self.association(h0[0], ids[0], roles[0], self.variable.weight, self.exogenous_ids,
+                                   optimized=self.optimized_observation)
         if not ids.numel():
             return h0, context
-        plan = selected_joint_plan(times, ids, roles, context)
+        # Keep original RNG assignment if stochastic attention dropout is used.
+        compact = self.optimized_observation and not any(
+            layer.training and layer.attention_dropout > 0 for layer in self.layers)
+        planner = compact_selected_joint_plan if compact else selected_joint_plan
+        plan = planner(times, ids, roles, context)
         h = h0
         for layer in self.layers:
             h = layer(h, None, ids, None, valid, times, roles, self.receiver_chunk_size,
@@ -448,6 +466,8 @@ class JointGraphTransformer(nn.Module):
                 queries[None], h[None], target_ids[None], memory_ids[None],
                 context if self.decoder_association else None,
                 self.receiver_chunk_size,
+                optimize_plain=self.optimized_observation and not (
+                    self.query_decoder.training and self.query_decoder.attention_dropout > 0),
             )[0]
             return self.readout(decoded).squeeze(-1)
         if self.memory_level == "variable":

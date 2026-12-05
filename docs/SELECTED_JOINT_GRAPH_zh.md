@@ -102,6 +102,40 @@ manifest、每组 config、summary 和 evaluation_protocol 均记录 decoder 模
 请在新 worktree 中运行，复用成功实验配置中的真实 `tpatch_data_root`，
 不要在正在批量训练的旧工作目录执行 pull/checkout；数据只读共享。
 
+### 观测级查询的等价执行优化
+
+仅 `DECODER_MODE=observation` 默认启用 `OPTIMIZE_OBSERVATION=1`，变量级关联查询路径保持原实现。
+模型参数为 `optimize_observation`，不新增或改变 checkpoint 参数张量。
+
+- 图前均值使用固定变量 ID 累加和计数，避免对观测 ID 执行 unique/sort。
+- 复用同一次变量特征 LayerNorm；Top-K 保持稳定同分规则，省去候选数的 GPU 标量读取。
+- 每个样本只进行一次稳定时间排序，同发送邻域的接收变量合并处理；减少排序、
+  GPU 标量条件、索引与 attention 调用，不生成观测点 N×N 邻接矩阵。
+- 小型变量选择元数据一次传入 CPU 分组，替代逐变量的 GPU 标量分支；
+  该复制仍有同步成本，GPU 的端到端收益必须实测。
+- 普通查询使用 `attn_mask=None`，不分配全 True 的 Q×N 掩码。
+
+保留所有原始合法边、Top-K、未来 X 可见范围、关联偏置、残差、FFN 和损失定义。
+没有变更 batch 内逐样本执行、精度、checkpoint 或关联偏置的 Q/K 扩维实现。
+若显式开启非零 attention dropout，训练时回退原分组和查询掩码，以保持随机数分配。
+分组形状变化可能带来浮点末位差异，不保证逐 bit 一致；以前向和梯度容差验证。
+支持空观测、缺失变量、无外生变量、重复时间、K 大于有效外生数。
+
+在相同数据和设备上对照执行速度：
+
+```bash
+# 优化版（默认）
+DECODER_MODE=observation OPTIMIZE_OBSERVATION=1 BATCH_SIZE=32 TOP_K=2 \
+bash scripts/run_joint_graph_transformer.sh records --device cuda:2
+
+# 对照原观测级执行实现
+DECODER_MODE=observation OPTIMIZE_OBSERVATION=0 BATCH_SIZE=32 TOP_K=2 \
+bash scripts/run_joint_graph_transformer.sh records --device cuda:2
+```
+
+两条命令应先后运行，使用同一真实数据目录和训练配置。manifest、summary 和模型协议记录
+`optimized_observation`，每次输出使用不同时间戳。不要把 CPU 合成测试当作服务器 GPU 加速比例。
+
 旧 checkpoint 的严格复现需使用旧配置和
 `selection_top_k: null, include_future_x: false, use_time_bias: true`；
 该路径保留旧注意力池化，不与新架构 checkpoint 混用。
