@@ -43,11 +43,15 @@ def main():
     parser.add_argument("--revin", action="store_true", help="Historical masked mean/std RevIN")
     parser.add_argument("--revin-eps", type=float, default=1e-5)
     parser.add_argument("--memory-level", choices=("variable", "observation"), default="variable")
+    parser.add_argument("--decoder-mode", choices=("associated", "observation"), default="associated",
+                        help="observation: no graph-output pooling, decoder association bias or decoder Top-K mask")
     parser.add_argument("--plan-only", action="store_true")
     parser.add_argument("--small-model", action="store_true")
     parser.add_argument("--max-samples-per-split", type=int)
     parser.add_argument("--stream-logs", action="store_true")
     args = parser.parse_args()
+    if args.decoder_mode == 'observation':
+        args.memory_level = 'observation'
     if (
         args.layers < 1
         or args.epochs < 1
@@ -65,8 +69,11 @@ def main():
     future_x = use_exogenous and args.input_mode == 'FullExo'
     manifest = {
         "model": "JointGraphTransformer",
-        "architecture_version": "selected_graph_v4",
+        "architecture_version": ('selected_graph_v4' if args.decoder_mode == 'associated' else
+                                 'selected_graph_v4_observation_decoder'),
         "memory_level": args.memory_level,
+        "decoder_mode": args.decoder_mode,
+        "decoder_association": args.decoder_mode == 'associated',
         "decoder_layers": 1,
         "future_exogenous": future_x,
         "selection_top_k": args.top_k,
@@ -111,7 +118,8 @@ def main():
         params = config["model_config"]["model_params"]
         params["n_layer"] = args.layers
         params.update(use_revin=args.revin, revin_eps=args.revin_eps, memory_level=args.memory_level,
-                      selection_top_k=args.top_k, include_future_x=future_x, use_time_bias=False)
+                      selection_top_k=args.top_k, include_future_x=future_x, use_time_bias=False,
+                      decoder_association=args.decoder_mode == 'associated')
         if args.small_model:
             params.update(hid_dim=8, node_dim=4, num_heads=2, dropout=0.0)
         config["train_config"]["random_seed"] = args.seed
@@ -162,6 +170,7 @@ def main():
             "layers": args.layers,
             "revin": args.revin,
             "memory_level": args.memory_level,
+            "decoder_mode": args.decoder_mode,
             "selection_top_k": args.top_k,
             "future_exogenous": future_x,
             "exit_code": code,
@@ -188,6 +197,7 @@ def main():
                     "layers",
                     "revin",
                     "memory_level",
+                    "decoder_mode",
                     "selection_top_k",
                     "future_exogenous",
                     "exit_code",

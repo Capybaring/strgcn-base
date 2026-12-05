@@ -45,6 +45,12 @@ causality or causal discovery. See the [v4 equations and run guide (中文)](doc
 BATCH_SIZE=32 TOP_K=2 bash scripts/run_joint_graph_transformer.sh records --device cuda:1
 ```
 
+Decoder-only ablation (same selected encoder and FullExo inputs):
+`DECODER_MODE=observation BATCH_SIZE=32 TOP_K=2 bash scripts/run_joint_graph_transformer.sh records --device cuda:2`.
+Queries read all encoded observations directly, without post-graph pooling,
+association bias or decoder Top-K filtering. Defaults remain unchanged; outputs
+use a separate `results/joint_graph_observation_decoder/` timestamp directory.
+
 Optional historical masked mean/std RevIN (disabled by default):
 
 ```bash

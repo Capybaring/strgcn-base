@@ -76,16 +76,23 @@ class TargetQueryDecoder(GraphAttentionLayer):
         self.association_strength = nn.Parameter(torch.ones(self.num_heads))
 
     def forward_selected(self, queries, memory, target_ids, memory_ids, context, chunk_size):
-        """FullExo readout: all selected known-X times, without a target-time cutoff."""
+        """Forecast-origin readout; context=None disables all decoder selection/bias.
+
+        Both paths preserve access to the declared known-X trajectory, including
+        times later than a particular forecast target. They never read Y labels.
+        """
         q = self._heads(self.q_proj[0](self.norm_attention(queries))) / math.sqrt(self.head_dim)
         normalized = self.norm_history(memory)
         k = self._heads(self.k_proj[0](normalized))
         v = self._heads(self.v_proj[0](normalized))
-        q, k, v = append_association(
-            q, k, v, target_ids, memory_ids, context, self.association_strength
-        )
-        allowed = (~context.exogenous[memory_ids[0]])[None, :].expand(queries.shape[1], -1)
-        allowed = allowed | context.selected[memory_ids[0]][:, target_ids[0]].T
+        if context is None:
+            allowed = torch.ones(queries.shape[1], memory.shape[1], dtype=torch.bool, device=queries.device)
+        else:
+            q, k, v = append_association(
+                q, k, v, target_ids, memory_ids, context, self.association_strength
+            )
+            allowed = (~context.exogenous[memory_ids[0]])[None, :].expand(queries.shape[1], -1)
+            allowed = allowed | context.selected[memory_ids[0]][:, target_ids[0]].T
         messages = []
         for start in range(0, queries.shape[1], chunk_size):
             stop = min(start + chunk_size, queries.shape[1])
@@ -207,6 +214,7 @@ class JointGraphTransformer(nn.Module):
         memory_level="variable",
         selection_top_k=2,
         include_future_x=True,
+        decoder_association=True,
     ):
         super().__init__()
         if c_in != 1 or c_out != 1:
@@ -227,6 +235,10 @@ class JointGraphTransformer(nn.Module):
             raise ValueError("Selected graph uses node time encoding, not attention time bias")
         if not isinstance(include_future_x, bool):
             raise ValueError("include_future_x must be boolean")
+        if not isinstance(decoder_association, bool):
+            raise ValueError("decoder_association must be boolean")
+        if not decoder_association and (memory_level != 'observation' or selection_top_k is None):
+            raise ValueError("Plain observation decoder requires memory_level=observation and a selected encoder")
         if selection_top_k is None and include_future_x:
             raise ValueError("Legacy graph requires include_future_x=False")
         global_args = global_args or {}
@@ -235,6 +247,7 @@ class JointGraphTransformer(nn.Module):
             raise ValueError("Supply num_vars or global_args[num_of_vals]")
         self.hid_dim, self.receiver_chunk_size = hid_dim, receiver_chunk_size
         self.selection_top_k, self.include_future_x = selection_top_k, include_future_x
+        self.decoder_association = decoder_association
         exogenous_ids = exogenous_var_indices
         if exogenous_ids is None:
             exogenous_ids = global_args.get('exogenous_var_indices')
@@ -368,7 +381,17 @@ class JointGraphTransformer(nn.Module):
                 mean_pooling=True,
                 future_x='all declared known future X; forecast-origin known-trajectory assumption' if self.include_future_x else 'disabled',
                 decoder_relations='all Y memories plus selected X memories; no target-time cutoff on known X; association bias; no target-to-target attention',
+                encoder_mean_pooling=True,
+                decoder_mean_pooling=self.memory_level == 'variable',
+                decoder_association=self.decoder_association,
+                decoder_mode='associated' if self.decoder_association else 'observation',
             )
+            if not self.decoder_association:
+                result.update(
+                    architecture='selected joint observation Graph Transformer v4 plain observation decoder',
+                    association_bias='differentiable score added in graph encoder only; no decoder association bias or selection',
+                    decoder_relations='all valid encoded history Y/X and declared known future X observations; no target-time cutoff; no association mask/bias; no target-to-target attention',
+                )
         return result
 
     def _encode_selected(self, values, times, ids, roles):
@@ -422,7 +445,8 @@ class JointGraphTransformer(nn.Module):
             else:
                 memory_ids = ids
             decoded = self.query_decoder.forward_selected(
-                queries[None], h[None], target_ids[None], memory_ids[None], context,
+                queries[None], h[None], target_ids[None], memory_ids[None],
+                context if self.decoder_association else None,
                 self.receiver_chunk_size,
             )[0]
             return self.readout(decoded).squeeze(-1)

@@ -69,6 +69,39 @@ BATCH_SIZE=32 TOP_K=2 bash scripts/run_joint_graph_transformer.sh records --devi
 `USE_REVIN=1` 启用历史统计 RevIN。`TOP_K`、`LAYERS`、`EPOCHS` 可覆盖，
 `DRY_RUN=1` 只生成配置。结果仍写入独立时间戳目录，含架构和信息可用协议。
 
+## 预测端观测级查询消融
+
+```bash
+DECODER_MODE=observation BATCH_SIZE=32 TOP_K=2 \
+bash scripts/run_joint_graph_transformer.sh records --device cuda:2
+```
+
+该选项保留节点编码、图前均值摘要/关联矩阵、编码器 Top-K 和图注意力偏置。
+只改变预测端：不做图后变量均值汇聚，不添加 S 偏置，也不使用 S 的 Top-K
+掩码筛选 decoder keys。每个未来 Y 查询直接读取全部有效的图输出观测
+（历史 Y、历史 X、声明已知的整段未来 X），再经过原来的残差、FFN 和 MLP。
+不读取未来 Y 真值，不增加 query-to-query attention。
+普通观测级 decoder 的分数仅为 `Q K^T / sqrt(d_head)`。
+未来 X 仍在预测起点假定已知，不能改用旧 decoder 的 `time <= target_time`
+前缀接口，否则会同时改变外生信息可见范围，无法隔离预测端设计的影响。
+
+| 模式 | 图后均值 | decoder 使用 S 的偏置/掩码 | 用途 |
+|---|---|---|---|
+| 默认 `DECODER_MODE=associated` | 是 | 是 | 原 v4 结果 |
+| `MEMORY_LEVEL=observation`（保持 associated） | 否 | 是 | 单独检查汇聚压缩 |
+| `DECODER_MODE=observation` | 否 | 否 | 本次预测端整体消融 |
+
+第三行的 S 仍通过编码器间接影响观测表示；仅取消 decoder 对它的显式复用。
+如果第三行改善，不能仅据此归因于均值池化；可再对照第二行区分两项影响。
+默认行为和现有配置不变；同一随机种子下新增开关不改变编码器/预测头的初始权重。
+`decoder_association: false` 与 `memory_level: observation` 是相应模型参数。
+查询关联强度参数保留以兼容相同初始化/权重，但在该分支不使用、也不产生梯度。
+
+新结果默认保存到 `results/joint_graph_observation_decoder/<时间戳>_<PID>/`，
+manifest、每组 config、summary 和 evaluation_protocol 均记录 decoder 模式。
+请在新 worktree 中运行，复用成功实验配置中的真实 `tpatch_data_root`，
+不要在正在批量训练的旧工作目录执行 pull/checkout；数据只读共享。
+
 旧 checkpoint 的严格复现需使用旧配置和
 `selection_top_k: null, include_future_x: false, use_time_bias: true`；
 该路径保留旧注意力池化，不与新架构 checkpoint 混用。
