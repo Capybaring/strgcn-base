@@ -87,6 +87,14 @@ class PatchQueryFusion(PatchFusion):
             lag_bins=lag_bins,
             lag_max=lag_max,
         )
+        if fusion_mode == "mlp":
+            global_args["query_fusion_protocol"].update(
+                fusion="DAG-style output concatenation -> Linear -> ReLU -> Linear; no residual",
+                future_alignment=global_args.get("fusion_future_alignment", "ffill"),
+                future_fill=global_args["fusion_future_fill"],
+                backbone_future_x=False,
+                supervision="future Y only; native regularizers unchanged",
+            )
         if fusion_mode not in ("none", "mlp"):
             global_args["query_fusion_protocol"].update(self.fusion.protocol())
         from .native_future import configure_future_x

@@ -1,6 +1,18 @@
 
 # STRGCN
 
+### DAG-style MLP fusion with linearly aligned future covariates
+
+`dag_mlp_linear` feeds historical X/Y to the native backbone, aligns known X to
+forecast query times by linear interpolation, then fuses the Y predictions and
+aligned X using the existing two-layer output MLP. Future X never enters the
+backbone; only Y is supervised (native mTAND KL retained). See the
+[interpolation rules and run guide (中文)](docs/DAG_MLP_LINEAR_zh.md).
+
+```bash
+BATCH_SIZE=32 bash scripts/run_dag_mlp_linear.sh all records --device cuda:0
+```
+
 ### Native backbones with known future X and output-time X→Y restriction
 
 The `native_future` variant feeds historical Y/X and known future X observations

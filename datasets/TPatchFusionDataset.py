@@ -3,16 +3,20 @@ import math
 import torch
 from .TPatchRecordDataset import TPatchRecordDataset
 from .ExEnProcessedDataset import ExEnProcessedDataset
+from .exogenous_alignment import linear_align
 
 
 class TPatchFusionDataset(TPatchRecordDataset):
-    def __init__(self, *args, patch_size, include_future_x=False, **kwargs):
+    def __init__(self, *args, patch_size, include_future_x=False, future_alignment='ffill', **kwargs):
         if not math.isfinite(patch_size) or patch_size <= 0:
             raise ValueError('patch_size must be positive and finite in native time units')
         kwargs['pack_attention'] = False
         super().__init__(*args, **kwargs)
         self.patch_size = float(patch_size)
         self.include_future_x = include_future_x
+        if future_alignment not in ('ffill', 'linear'):
+            raise ValueError('future_alignment must be ffill or linear')
+        self.future_alignment = future_alignment
         self.backbone_ids = list(self.packet['target_ids']) + sorted(self.exogenous_var_ids)
         self.local_id = {v: j for j, v in enumerate(self.backbone_ids)}
         self.is_record = self.packet.get('kind') == 'tpatch_records'
@@ -29,6 +33,12 @@ class TPatchFusionDataset(TPatchRecordDataset):
             fusion_future_fill='last observed X at or before query; zero without prior value',
             fusion_inputs='predicted Y vector + future X vector only; no mask/delta/static branch')
         self.global_args['native_future_x_input'] = bool(include_future_x)
+        self.global_args['fusion_future_alignment'] = future_alignment
+        if future_alignment == 'linear':
+            self.global_args['fusion_future_fill'] = (
+                'linear interpolation of supplied known X; duplicate-time mean; '
+                'nearest endpoint outside range; singleton constant; empty zero'
+            )
 
     def __getitem__(self, index):
         if not self.is_record:
@@ -83,6 +93,9 @@ class TPatchFusionDataset(TPatchRecordDataset):
                 take = valid & (ids == vid) & ((role == 0) | (role == 2))
                 t, v = time[take], value[take]
                 if not len(t):
+                    continue
+                if self.future_alignment == 'linear':
+                    xq[:, column] = linear_align(t, v, q)
                     continue
                 order = torch.argsort(t, stable=True); t, v = t[order], v[order]
                 previous = torch.searchsorted(t.contiguous(), q.contiguous(), right=True) - 1

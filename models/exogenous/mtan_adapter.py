@@ -94,6 +94,14 @@ class MTANQueryFusion(PatchQueryFusion):
         )
         if fusion_mode not in ("none", "mlp"):
             global_args["query_fusion_protocol"].update(self.fusion.protocol())
+        if fusion_mode == "mlp":
+            global_args["query_fusion_protocol"].update(
+                fusion="DAG-style output concatenation -> Linear -> ReLU -> Linear; no residual",
+                future_alignment=global_args.get("fusion_future_alignment", "ffill"),
+                future_fill=global_args["fusion_future_fill"],
+                backbone_future_x=False,
+                supervision="future Y forecast loss + native KL; no X prediction loss",
+            )
         from .native_future import configure_future_x
         configure_future_x(self, global_args, future_x_causal)
 
