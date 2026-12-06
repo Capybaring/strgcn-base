@@ -40,6 +40,8 @@ def main():
     parser.add_argument("--no-exogenous", action="store_true")
     parser.add_argument("--input-mode", choices=("FullExo", "HistExo", "NoExo"), default="FullExo")
     parser.add_argument("--top-k", type=int, default=2)
+    parser.add_argument("--no-association", action="store_true",
+                        help="Remove variable summaries, S and Top-K; plain graph and observation decoder")
     parser.add_argument("--revin", action="store_true", help="Historical masked mean/std RevIN")
     parser.add_argument("--revin-eps", type=float, default=1e-5)
     parser.add_argument("--memory-level", choices=("variable", "observation"), default="variable")
@@ -58,6 +60,8 @@ def main():
     parser.add_argument("--max-samples-per-split", type=int)
     parser.add_argument("--stream-logs", action="store_true")
     args = parser.parse_args()
+    if args.no_association:
+        args.decoder_mode = 'observation'
     if args.decoder_mode == 'observation':
         args.memory_level = 'observation'
     if (
@@ -79,7 +83,8 @@ def main():
     future_x = use_exogenous and args.input_mode == 'FullExo'
     manifest = {
         "model": "JointGraphTransformer",
-        "architecture_version": ('tcn_s_only_fast_v1' if args.association_encoder == 'tcn'
+        "architecture_version": ('graph_only_observation_v1' if args.no_association else
+                                 'tcn_s_only_fast_v1' if args.association_encoder == 'tcn'
                                  and args.no_variable_bias and args.decoder_mode == 'observation'
                                  and not args.no_observation_optimization else
                                  'selected_graph_v4' if args.decoder_mode == 'associated' else
@@ -90,8 +95,9 @@ def main():
         "optimized_observation": args.decoder_mode == 'observation' and not args.no_observation_optimization,
         "decoder_layers": 1,
         "future_exogenous": None if args.compare_exogenous else future_x,
-        "selection_top_k": args.top_k,
-        "association_encoder": args.association_encoder,
+        "selection_top_k": None if args.no_association else args.top_k,
+        "association_encoder": None if args.no_association else args.association_encoder,
+        "use_association": not args.no_association,
         "use_variable_bias": not args.no_variable_bias,
         "run_order": [dict(input_mode=mode, dataset=ds)
                       for mode in (('FullExo', 'NoExo') if args.compare_exogenous else (args.input_mode,))
@@ -143,11 +149,13 @@ def main():
             params = config["model_config"]["model_params"]
             params["n_layer"] = args.layers
             params.update(use_revin=args.revin, revin_eps=args.revin_eps, memory_level=args.memory_level,
-                          selection_top_k=args.top_k, include_future_x=future_x, use_time_bias=False,
+                          selection_top_k=None if args.no_association else args.top_k, include_future_x=future_x, use_time_bias=False,
                           decoder_association=args.decoder_mode == 'associated',
                           optimize_observation=not args.no_observation_optimization,
                           association_encoder=args.association_encoder, tcn_layers=args.tcn_layers,
                           tcn_kernel_size=args.tcn_kernel_size, use_variable_bias=not args.no_variable_bias)
+            if args.no_association:
+                params['use_association'] = False
             if args.small_model:
                 params.update(hid_dim=8, node_dim=4, num_heads=2, dropout=0.0)
             config["train_config"]["random_seed"] = args.seed
@@ -195,7 +203,8 @@ def main():
             row = {
                 "dataset": dataset,
                 "input_mode": input_mode,
-                "association_encoder": args.association_encoder,
+                "association_encoder": None if args.no_association else args.association_encoder,
+                "use_association": not args.no_association,
                 "use_variable_bias": not args.no_variable_bias,
                 "seed": args.seed,
                 "layers": args.layers,
@@ -203,7 +212,7 @@ def main():
                 "memory_level": args.memory_level,
                 "decoder_mode": args.decoder_mode,
                 "optimized_observation": args.decoder_mode == 'observation' and not args.no_observation_optimization,
-                "selection_top_k": args.top_k,
+                "selection_top_k": None if args.no_association else args.top_k,
                 "future_exogenous": future_x,
                 "exit_code": code,
                 "wall_seconds": time.perf_counter() - started,
@@ -227,6 +236,7 @@ def main():
                     "dataset",
                     "input_mode",
                     "association_encoder",
+                    "use_association",
                     "use_variable_bias",
                     "seed",
                     "layers",

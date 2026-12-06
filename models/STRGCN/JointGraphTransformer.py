@@ -4,6 +4,8 @@ Forecast target rows remain in the batch for loss alignment, but never become
 historical encoder nodes or decoder keys/values. Only target time/variable
 coordinates initialize decoder queries. Declared known future X may be inputs;
 future Y values are never inputs. selection_top_k=None retains the legacy path.
+use_association=False instead removes the whole selection module while retaining
+the current known-future-X and plain observation-query input protocol.
 """
 
 import math
@@ -227,6 +229,7 @@ class JointGraphTransformer(nn.Module):
         association_encoder='mlp_mean',
         tcn_layers=8,
         tcn_kernel_size=3,
+        use_association=True,
     ):
         super().__init__()
         if c_in != 1 or c_out != 1:
@@ -251,16 +254,22 @@ class JointGraphTransformer(nn.Module):
             raise ValueError("decoder_association must be boolean")
         if not isinstance(optimize_observation, bool):
             raise ValueError("optimize_observation must be boolean")
-        if not decoder_association and (memory_level != 'observation' or selection_top_k is None):
+        if not isinstance(use_association, bool):
+            raise ValueError("use_association must be boolean")
+        if not use_association and (memory_level != 'observation' or decoder_association):
+            raise ValueError("Graph-only mode requires a plain observation decoder")
+        if not decoder_association and (memory_level != 'observation' or (use_association and selection_top_k is None)):
             raise ValueError("Plain observation decoder requires memory_level=observation and a selected encoder")
-        if selection_top_k is None and include_future_x:
+        if use_association and selection_top_k is None and include_future_x:
             raise ValueError("Legacy graph requires include_future_x=False")
         global_args = global_args or {}
         self.num_vars = num_vars or global_args.get("num_of_vals")
         if not self.num_vars:
             raise ValueError("Supply num_vars or global_args[num_of_vals]")
         self.hid_dim, self.receiver_chunk_size = hid_dim, receiver_chunk_size
-        self.selection_top_k, self.include_future_x = selection_top_k, include_future_x
+        self.use_association = use_association
+        self.selection_top_k = selection_top_k if use_association else None
+        self.include_future_x = include_future_x
         self.decoder_association = decoder_association
         self.optimized_observation = optimize_observation and not decoder_association
         exogenous_ids = exogenous_var_indices
@@ -322,7 +331,7 @@ class JointGraphTransformer(nn.Module):
             if memory_level == "variable" else None
         )
         self.association = None
-        if selection_top_k is not None:
+        if use_association and selection_top_k is not None:
             self.association = VariableAssociation(hid_dim, self.num_vars, selection_top_k,
                 association_encoder, tcn_layers, tcn_kernel_size)
             for layer in self.layers:
@@ -420,6 +429,22 @@ class JointGraphTransformer(nn.Module):
                     tcn_receptive_field_observations=self.association.feature.receptive_field,
                     tcn_input='existing value + real-time + variable node encoding; no interpolation or extra delta-time',
                 )
+        if not self.use_association:
+            result.update(
+                architecture='joint observation graph attention without variable association or selection',
+                encoder_nodes=('historical X/Y and declared known future X; no Y forecast tokens'
+                               if self.include_future_x else 'historical observations only; no forecast tokens'),
+                relations='all variable pairs; direct graph edges source_time <= receiver_time',
+                use_association=False, selection_top_k=None, association_encoder=None,
+                association='disabled; no variable feature aggregation, S matrix or Top-K',
+                association_bias='disabled in encoder and decoder',
+                variable_pooling_stages=0, mean_pooling=False, encoder_mean_pooling=False,
+                decoder_mean_pooling=False, decoder_association=False, decoder_mode='observation',
+                optimized_observation=self.optimized_observation,
+                future_x='all declared known future X; forecast-origin known-trajectory assumption' if self.include_future_x else 'disabled',
+                decoder_relations='all valid encoded history Y/X and declared known future X observations; no target-time cutoff; no association mask/bias; no target-to-target attention',
+                strict_node_causality=False,
+            )
         return result
 
     def _encode_selected(self, values, times, ids, roles):
@@ -472,7 +497,7 @@ class JointGraphTransformer(nn.Module):
             torch.ones_like(target_times[None], dtype=torch.bool),
         )[0]
         queries = target_time + self.variable(target_ids)
-        if context is not None:
+        if context is not None or not self.use_association:
             if self.memory_level == 'variable':
                 h, memory_ids = self.history_encoder(h, ids)
             else:
