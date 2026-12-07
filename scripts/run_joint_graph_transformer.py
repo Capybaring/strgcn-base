@@ -56,6 +56,7 @@ def main():
     parser.add_argument('--staged-time-gap', action='store_true', help='Two role-directed graph layers with concatenated edge time gaps')
     parser.add_argument('--edge-hidden-dim', type=int, default=8)
     parser.add_argument('--edge-chunk-size', type=int, default=64)
+    parser.add_argument('--edge-score-mode', choices=('pair_mlp', 'dot_linear'), default='pair_mlp')
     parser.add_argument("--compare-exogenous", action="store_true",
                         help="Run all FullExo datasets first, then all NoExo datasets")
     parser.add_argument("--plan-only", action="store_true")
@@ -91,7 +92,7 @@ def main():
     future_x = use_exogenous and args.input_mode == 'FullExo'
     manifest = {
         "model": "JointGraphTransformer",
-        "architecture_version": ('staged_time_gap_v1' if args.staged_time_gap else
+        "architecture_version": (('staged_time_gap_qkv_v2' if args.edge_score_mode == 'dot_linear' else 'staged_time_gap_v1') if args.staged_time_gap else
                                  'graph_only_observation_v1' if args.no_association else
                                  'tcn_s_only_fast_v1' if args.association_encoder == 'tcn'
                                  and args.no_variable_bias and args.decoder_mode == 'observation'
@@ -108,6 +109,7 @@ def main():
         "association_encoder": None if args.no_association else args.association_encoder,
         "use_association": not args.no_association,
         "staged_time_gap": args.staged_time_gap,
+        "edge_score_mode": args.edge_score_mode if args.staged_time_gap else None,
         "use_variable_bias": not args.no_variable_bias,
         "run_order": [dict(input_mode=mode, dataset=ds)
                       for mode in (('FullExo', 'NoExo') if args.compare_exogenous else (args.input_mode,))
@@ -168,7 +170,8 @@ def main():
                 params['use_association'] = False
             if args.staged_time_gap:
                 params.update(staged_time_gap=True, edge_hidden_dim=args.edge_hidden_dim,
-                              edge_chunk_size=args.edge_chunk_size, time_embedding_type='transformer')
+                              edge_chunk_size=args.edge_chunk_size, time_embedding_type='transformer',
+                              edge_score_mode=args.edge_score_mode)
             if args.small_model:
                 params.update(hid_dim=8, node_dim=4, num_heads=2, dropout=0.0)
             config["train_config"]["random_seed"] = args.seed
@@ -219,6 +222,7 @@ def main():
                 "association_encoder": None if args.no_association else args.association_encoder,
                 "use_association": not args.no_association,
                 "staged_time_gap": args.staged_time_gap,
+                "edge_score_mode": args.edge_score_mode if args.staged_time_gap else None,
                 "use_variable_bias": not args.no_variable_bias,
                 "seed": args.seed,
                 "layers": args.layers,
@@ -252,6 +256,7 @@ def main():
                     "association_encoder",
                     "use_association",
                     "staged_time_gap",
+                    "edge_score_mode",
                     "use_variable_bias",
                     "seed",
                     "layers",

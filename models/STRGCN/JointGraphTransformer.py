@@ -233,6 +233,7 @@ class JointGraphTransformer(nn.Module):
         staged_time_gap=False,
         edge_hidden_dim=8,
         edge_chunk_size=64,
+        edge_score_mode='pair_mlp',
     ):
         super().__init__()
         if staged_time_gap and (use_association or decoder_association or memory_level != 'observation'
@@ -241,6 +242,7 @@ class JointGraphTransformer(nn.Module):
         if staged_time_gap and (edge_hidden_dim < 1 or edge_chunk_size < 1):
             raise ValueError('Edge hidden dimension and chunk size must be positive')
         self.staged_time_gap = staged_time_gap
+        self.edge_score_mode = edge_score_mode
         if c_in != 1 or c_out != 1:
             raise ValueError("Observation inputs and forecast outputs must be scalar")
         if not isinstance(n_layer, int) or isinstance(n_layer, bool) or n_layer < 1:
@@ -347,7 +349,7 @@ class JointGraphTransformer(nn.Module):
             self.query_time_embedding = FixedSineTime(hid_dim)
             self.layers = nn.ModuleList([TimeGapGraphLayer(hid_dim, num_heads, dropout,
                 ffn_multiplier, stage, edge_chunk_size, edge_hidden_dim,
-                checkpoint_attention, use_bias, use_norm) for stage in ('within', 'cross')])
+                checkpoint_attention, use_bias, use_norm, edge_score_mode) for stage in ('within', 'cross')])
         if use_association and selection_top_k is not None:
             self.association = VariableAssociation(hid_dim, self.num_vars, selection_top_k,
                 association_encoder, tcn_layers, tcn_kernel_size)
@@ -471,6 +473,12 @@ class JointGraphTransformer(nn.Module):
                 edge_chunk_size=self.layers[0].chunk_size,
                 encoder_x_reads_y=False, query_time_encoding='fixed sine/cosine',
                 time_interval_is_density=False)
+            result['edge_score_mode'] = self.edge_score_mode
+            if self.edge_score_mode == 'dot_linear':
+                result.update(architecture='two-stage causal QKV graph attention with linear time-gap bias',
+                    edge_features='e_ij^r = q_i^r dot k_j^r / sqrt(d_head) + w_r * (t_i-t_j); no intercept',
+                    edge_hidden_dim=None, gap_bias_initialization='zero slope per head',
+                    attention_scoring='scaled_dot_product_plus_linear_gap')
         return result
 
     def _encode_selected(self, values, times, ids, roles):

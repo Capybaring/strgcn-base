@@ -57,8 +57,9 @@ def test_chunked_pair_mlp_matches_literal_concatenation_and_gradients(stage):
     torch.testing.assert_close(ga, ge, atol=1e-9, rtol=1e-7)
 
 
-def test_graph_role_direction_and_time_causality():
-    m = staged().double().eval()
+@pytest.mark.parametrize('mode', ['pair_mlp', 'dot_linear'])
+def test_graph_role_direction_and_time_causality(mode):
+    m = staged(edge_score_mode=mode).double().eval()
     ids = torch.tensor([[0, 1, 0, 3, 4, 3]])
     times = torch.tensor([[0., 1., 4., 0., 1., 3.]], dtype=torch.double)
     roles = torch.tensor([[0, 0, 2, 1, 1, 1]])
@@ -74,8 +75,9 @@ def test_graph_role_direction_and_time_causality():
 
 
 @pytest.mark.parametrize('revin', [False, True])
-def test_full_forecast_label_isolation_empty_and_no_x_identity(revin):
-    m = staged(use_revin=revin).eval()
+@pytest.mark.parametrize('mode', ['pair_mlp', 'dot_linear'])
+def test_full_forecast_label_isolation_empty_and_no_x_identity(revin, mode):
+    m = staged(use_revin=revin, edge_score_mode=mode).eval()
     x = batch()
     values = x['batch_value'].clone().requires_grad_()
     p = m(**dict(x, batch_value=values)); p.square().sum().backward()
@@ -96,7 +98,7 @@ def test_launcher_and_eight_smoke_runs(tmp_path):
         make_data(tmp_path, ds)
     output = tmp_path / 'run'
     run = subprocess.run([sys.executable, 'scripts/run_joint_graph_transformer.py',
-        '--staged-time-gap', '--output', str(output), '--data-root', str(tmp_path),
+        '--staged-time-gap', '--edge-score-mode', 'dot_linear', '--output', str(output), '--data-root', str(tmp_path),
         '--datasets', 'activity', 'mimic', 'physionet', 'ushcn', '--compare-exogenous',
         '--epochs', '1', '--batch-size', '1', '--small-model', '--max-samples-per-split', '1'],
         cwd=ROOT, capture_output=True, text=True, timeout=180)
@@ -107,15 +109,57 @@ def test_launcher_and_eight_smoke_runs(tmp_path):
     for r in rows:
         assert r['exit_code']==0 and np.isfinite(r['mse']) and np.isfinite(r['mae'])
         assert r['staged_time_gap'] and r['layers']==2 and not r['use_variable_bias']
+        assert r['edge_score_mode']=='dot_linear'
         p=json.loads((output/r['input_mode']/r['dataset']/'results/evaluation_protocol.json').read_text())
         assert not p['graph_operator']['encoder_x_reads_y']
         assert p['graph_operator']['encoder_layers']==2
     plan = tmp_path/'launcher'
     r = subprocess.run(['bash', 'scripts/run_time_gap_graph.sh', 'records', '--device', 'cuda:2'],
         cwd=ROOT, env=dict(os.environ, PYTHON=sys.executable, DRY_RUN='1', INPUT_MODE='FullExo',
-                           RUN_DIR=str(plan), USE_REVIN='0'), capture_output=True, text=True)
+                           RUN_DIR=str(plan), USE_REVIN='0', EDGE_SCORE_MODE='dot_linear'), capture_output=True, text=True)
     assert r.returncode==0, r.stdout+r.stderr
     for path in plan.glob('*/config.yaml'):
         p=yaml.safe_load(path.read_text())['model_config']['model_params']
         assert p['staged_time_gap'] and p['n_layer']==2 and p['include_future_x']
         assert not p['use_variable_bias'] and p['selection_top_k'] is None
+        assert p['edge_score_mode']=='dot_linear'
+
+
+@pytest.mark.parametrize('stage', ['within', 'cross'])
+@pytest.mark.parametrize('slope', [0., .7])
+def test_dot_linear_scores_match_dense_qkv_and_gap_gradients(stage, slope):
+    torch.manual_seed(21)
+    layer = TimeGapGraphLayer(8, 2, 0., 2, stage, chunk_size=2,
+                             score_mode='dot_linear').double()
+    assert layer.gap_bias.bias is None
+    torch.testing.assert_close(layer.gap_bias.weight, torch.zeros_like(layer.gap_bias.weight))
+    with torch.no_grad():
+        layer.gap_bias.weight.copy_(torch.tensor([[slope], [-slope]]))
+    h = torch.randn(5, 8, dtype=torch.double, requires_grad=True)
+    t = torch.tensor([0., 1., 3., 2., 3.], dtype=torch.double)
+    roles = torch.tensor([0, 0, 2, 1, 1])
+    a=layer.norm_attention(h)
+    q=layer.query(a).reshape(5, 2, 4)
+    k=layer.key(a).reshape(5, 2, 4)
+    v=layer.value(a).reshape(5, 2, 4)
+    gap=t[:,None]-t[None,:]
+    scores=torch.einsum('ihd,jhd->hij', q, k)/2
+    scores=scores+layer.gap_bias(gap[...,None]).permute(2,0,1)
+    x=(roles==0)|(roles==2)
+    role_allowed=(x[:,None]==x[None,:]) if stage=='within' else (~x[:,None]&x[None,:])
+    allowed=role_allowed & (gap>=0)
+    active=allowed.any(-1)
+    score=scores.masked_fill(~allowed[None],-torch.inf)
+    score=torch.where(active[None,:,None],score,0)
+    weights=torch.where(allowed[None],score.softmax(-1),0)
+    message=torch.einsum('hij,jhd->ihd',weights,v).reshape(5,8)
+    u=h+layer.out_proj(message)
+    expected=torch.where(active[:,None],u+layer.ffn(layer.norm_ffn(u)),h)
+    actual=layer(h,t,roles)
+    torch.testing.assert_close(actual,expected,atol=1e-10,rtol=1e-8)
+    params=(h,layer.gap_bias.weight,layer.query.weight,layer.key.weight,layer.value.weight)
+    ga=torch.autograd.grad(actual.square().sum(),params,retain_graph=True)
+    ge=torch.autograd.grad(expected.square().sum(),params)
+    for g,e in zip(ga,ge):
+        torch.testing.assert_close(g,e,atol=1e-9,rtol=1e-7)
+    assert ga[1].abs().sum()>0
