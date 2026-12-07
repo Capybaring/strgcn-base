@@ -53,6 +53,9 @@ def main():
     parser.add_argument("--tcn-layers", type=int, default=8)
     parser.add_argument("--tcn-kernel-size", type=int, default=3)
     parser.add_argument("--no-variable-bias", action="store_true")
+    parser.add_argument('--staged-time-gap', action='store_true', help='Two role-directed graph layers with concatenated edge time gaps')
+    parser.add_argument('--edge-hidden-dim', type=int, default=8)
+    parser.add_argument('--edge-chunk-size', type=int, default=64)
     parser.add_argument("--compare-exogenous", action="store_true",
                         help="Run all FullExo datasets first, then all NoExo datasets")
     parser.add_argument("--plan-only", action="store_true")
@@ -60,6 +63,11 @@ def main():
     parser.add_argument("--max-samples-per-split", type=int)
     parser.add_argument("--stream-logs", action="store_true")
     args = parser.parse_args()
+    if args.staged_time_gap:
+        args.no_association = args.no_variable_bias = True
+        args.decoder_mode, args.layers = 'observation', 2
+    if args.edge_hidden_dim < 1 or args.edge_chunk_size < 1:
+        parser.error('Edge dimension and chunk size must be positive')
     if args.no_association:
         args.decoder_mode = 'observation'
     if args.decoder_mode == 'observation':
@@ -83,7 +91,8 @@ def main():
     future_x = use_exogenous and args.input_mode == 'FullExo'
     manifest = {
         "model": "JointGraphTransformer",
-        "architecture_version": ('graph_only_observation_v1' if args.no_association else
+        "architecture_version": ('staged_time_gap_v1' if args.staged_time_gap else
+                                 'graph_only_observation_v1' if args.no_association else
                                  'tcn_s_only_fast_v1' if args.association_encoder == 'tcn'
                                  and args.no_variable_bias and args.decoder_mode == 'observation'
                                  and not args.no_observation_optimization else
@@ -98,6 +107,7 @@ def main():
         "selection_top_k": None if args.no_association else args.top_k,
         "association_encoder": None if args.no_association else args.association_encoder,
         "use_association": not args.no_association,
+        "staged_time_gap": args.staged_time_gap,
         "use_variable_bias": not args.no_variable_bias,
         "run_order": [dict(input_mode=mode, dataset=ds)
                       for mode in (('FullExo', 'NoExo') if args.compare_exogenous else (args.input_mode,))
@@ -156,6 +166,9 @@ def main():
                           tcn_kernel_size=args.tcn_kernel_size, use_variable_bias=not args.no_variable_bias)
             if args.no_association:
                 params['use_association'] = False
+            if args.staged_time_gap:
+                params.update(staged_time_gap=True, edge_hidden_dim=args.edge_hidden_dim,
+                              edge_chunk_size=args.edge_chunk_size, time_embedding_type='transformer')
             if args.small_model:
                 params.update(hid_dim=8, node_dim=4, num_heads=2, dropout=0.0)
             config["train_config"]["random_seed"] = args.seed
@@ -205,6 +218,7 @@ def main():
                 "input_mode": input_mode,
                 "association_encoder": None if args.no_association else args.association_encoder,
                 "use_association": not args.no_association,
+                "staged_time_gap": args.staged_time_gap,
                 "use_variable_bias": not args.no_variable_bias,
                 "seed": args.seed,
                 "layers": args.layers,
@@ -237,6 +251,7 @@ def main():
                     "input_mode",
                     "association_encoder",
                     "use_association",
+                    "staged_time_gap",
                     "use_variable_bias",
                     "seed",
                     "layers",

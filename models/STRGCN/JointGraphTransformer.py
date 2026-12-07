@@ -230,8 +230,17 @@ class JointGraphTransformer(nn.Module):
         tcn_layers=8,
         tcn_kernel_size=3,
         use_association=True,
+        staged_time_gap=False,
+        edge_hidden_dim=8,
+        edge_chunk_size=64,
     ):
         super().__init__()
+        if staged_time_gap and (use_association or decoder_association or memory_level != 'observation'
+                                or use_variable_bias or use_time_bias or n_layer != 2):
+            raise ValueError('Staged time-gap graph requires two layers, no association/bias, and plain observation readout')
+        if staged_time_gap and (edge_hidden_dim < 1 or edge_chunk_size < 1):
+            raise ValueError('Edge hidden dimension and chunk size must be positive')
+        self.staged_time_gap = staged_time_gap
         if c_in != 1 or c_out != 1:
             raise ValueError("Observation inputs and forecast outputs must be scalar")
         if not isinstance(n_layer, int) or isinstance(n_layer, bool) or n_layer < 1:
@@ -331,6 +340,14 @@ class JointGraphTransformer(nn.Module):
             if memory_level == "variable" else None
         )
         self.association = None
+        if staged_time_gap:
+            from .TimeGapGraph import FixedSineTime, TimeGapGraphLayer
+            self.encoder = nn.Linear(1 + hid_dim, hid_dim, bias=use_bias)
+            self.time_embedding = FixedSineTime(hid_dim)
+            self.query_time_embedding = FixedSineTime(hid_dim)
+            self.layers = nn.ModuleList([TimeGapGraphLayer(hid_dim, num_heads, dropout,
+                ffn_multiplier, stage, edge_chunk_size, edge_hidden_dim,
+                checkpoint_attention, use_bias, use_norm) for stage in ('within', 'cross')])
         if use_association and selection_top_k is not None:
             self.association = VariableAssociation(hid_dim, self.num_vars, selection_top_k,
                 association_encoder, tcn_layers, tcn_kernel_size)
@@ -445,6 +462,15 @@ class JointGraphTransformer(nn.Module):
                 decoder_relations='all valid encoded history Y/X and declared known future X observations; no target-time cutoff; no association mask/bias; no target-to-target attention',
                 strict_node_causality=False,
             )
+        if self.staged_time_gap:
+            result.update(architecture='two-stage causal time-gap graph attention',
+                node_encoding='Linear([scalar value || fixed sine/cosine real time]) + variable embedding',
+                relations='stage 1 X->X and Y->Y; stage 2 X->Y only; source_time <= receiver_time in both',
+                edge_features='raw time difference in dataset timestamp units, concatenated with receiver/source features in a shared per-head MLP',
+                edge_hidden_dim=self.layers[0].edge_dim,
+                edge_chunk_size=self.layers[0].chunk_size,
+                encoder_x_reads_y=False, query_time_encoding='fixed sine/cosine',
+                time_interval_is_density=False)
         return result
 
     def _encode_selected(self, values, times, ids, roles):
@@ -467,6 +493,11 @@ class JointGraphTransformer(nn.Module):
 
     def encode_observations(self, values, times, ids, roles):
         """Encode one sample's actual observed rows, never future Y labels."""
+        if self.staged_time_gap:
+            h = self.encoder(torch.cat((values[..., None], self.time_embedding(times)), -1)) + self.variable(ids)
+            for layer in self.layers:
+                h = layer(h[0], times[0], roles[0])[None]
+            return h
         if self.association is not None:
             return self._encode_selected(values, times, ids, roles)[0]
         valid = torch.ones_like(ids, dtype=torch.bool)
