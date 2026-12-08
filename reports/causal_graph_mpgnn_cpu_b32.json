@@ -1,0 +1,62 @@
+{
+  "torch": "2.15.0",
+  "device": "cpu",
+  "gpu": null,
+  "synthetic": true,
+  "batch_size": 32,
+  "history_points": 24,
+  "observed_nodes_per_sample": 336,
+  "query_nodes_per_sample": 48,
+  "scope": "model forward + masked MSE + backward; excludes data/optimizer/validation; different architectures/weights, not numerical parity",
+  "timings": {
+    "graph_only_no_r": {
+      "median_ms": 207.74825000262354,
+      "trials_ms": [
+        205.99454100010917,
+        210.27179100201465,
+        207.74825000262354
+      ],
+      "parameter_count": 18785,
+      "settings": {
+        "receiver_chunk_size": 256,
+        "use_association": false,
+        "selection_top_k": null,
+        "memory_level": "observation",
+        "decoder_association": false,
+        "use_variable_bias": false,
+        "use_time_bias": false,
+        "checkpoint_attention": true
+      },
+      "peak_cuda_allocated_bytes": null
+    },
+    "decay_mpgnn_v2": {
+      "median_ms": 2319.105041999137,
+      "trials_ms": [
+        2319.105041999137,
+        2211.487042004592,
+        2326.3190840007155
+      ],
+      "parameter_count": 48645,
+      "settings": {
+        "receiver_chunk_size": 64,
+        "checkpoint_messages": true
+      },
+      "peak_cuda_allocated_bytes": null
+    },
+    "causal_graph_mpgnn": {
+      "median_ms": 218.4232920044451,
+      "trials_ms": [
+        203.59108399861725,
+        218.4232920044451,
+        258.8040840055328
+      ],
+      "parameter_count": 36709,
+      "settings": {
+        "receiver_chunk_size": 256,
+        "checkpoint_messages": false
+      },
+      "peak_cuda_allocated_bytes": null
+    }
+  },
+  "speedup_vs_decay_v2": 10.61748049265708
+}

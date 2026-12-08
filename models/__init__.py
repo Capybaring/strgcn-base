@@ -6,6 +6,7 @@ from .STRGCN.ExEnAligned import ExEnAligned
 from .STRGCN.ExEnGraphTransformer import ExEnGraphTransformer
 from .STRGCN.JointGraphTransformer import JointGraphTransformer
 from .STRGCN.DecayMPGNN import DecayMPGNN
+from .STRGCN.CausalGraphMPGNN import CausalGraphMPGNN
 
 
 def __getattr__(name):
@@ -44,6 +45,7 @@ __all__ = [
     "ExEnGraphTransformer",
     "JointGraphTransformer",
     "DecayMPGNN",
+    "CausalGraphMPGNN",
     "STRGCNCLS",
     "GaussianBasedGraphAggregationMaskGenerator"
 ]
