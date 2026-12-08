@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run dual-role decay memory/MPGNN with prefix soft lag attention."""
+"""Run dual-role decay memory/MPGNN with prefix neural relation matrix attention."""
 import argparse
 import csv
 import json
@@ -43,12 +43,12 @@ def main():
     modes = ['FullExo', 'NoExo'] if args.compare_exogenous else [args.input_mode]
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
-    manifest = dict(model='DecayMPGNN', architecture_version='decay_mpgnn_soft_lag_v1',
+    manifest = dict(model='DecayMPGNN', architecture_version='decay_mpgnn_neural_matrix_v2',
         arguments={k: str(v) if isinstance(v, Path) else v for k,v in vars(args).items()},
         commit=subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
         diagnostic=bool(args.small_model or args.max_samples_per_split or args.epochs < 30),
         run_order=[dict(input_mode=m, dataset=d) for m in modes for d in args.datasets],
-        relation_estimator='research soft Gaussian weighted Pearson, NOT original DCF',
+        relation_estimator='neural pair content + sin/cos(delta) -> prefix mean -> per-head Y-by-X matrix, NOT original DCF',
         causal_protocol='prefix historical relation statistics; source_time <= receiver/query_time',
         static_metadata='baseline IDs from dataset packet',
         loss='existing masked/variable-macro MSE, no auxiliary terms')

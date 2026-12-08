@@ -1,8 +1,8 @@
-"""Causal dual-stream decay memory/MPGNN with soft lag correlation routing.
+"""Dual-stream decay memory/MPGNN with a neural X-to-Y relation matrix.
 
-The lag estimator is a research adaptation of DCF: learned Gaussian soft groups
-and weighted Pearson moments, NOT the original binned DCF. Prefix sufficient
-statistics avoid estimating a historical receiver's relation from later data.
+DCF-inspired historical pairing uses true time differences as neural inputs.
+The output is a per-head variable matrix, not a DCF curve or Gaussian lag kernel.
+Historical receivers use prefix matrices; future queries use history only.
 """
 from dataclasses import dataclass
 import math
@@ -80,29 +80,31 @@ class DecayMessagePassing(nn.Module):
 
 
 @dataclass
-class LagTable:
-    center: torch.Tensor  # [heads]
-    width: torch.Tensor
+class PairFeatureTable:
     times: torch.Tensor  # sorted historical Y times
-    prefix: torch.Tensor  # [Y rows, heads, 7] cumulative weighted moments
+    prefix: torch.Tensor  # [Y rows, dim] cumulative neural pair features
+    counts: torch.Tensor  # [Y rows] cumulative number of legal pairs
 
 
-class SoftLagCorrelation(nn.Module):
-    """Raw historical values -> per-pair/per-head soft correlation, causal prefixes.
+class NeuralRelationMatrix(nn.Module):
+    """DCF-inspired pairing, neural features instead of correlation curves.
 
-    Centers/widths are global learned functions of variable identities. Window
-    strengths vary with the observed history. No Top-K, lag grid or extra loss.
+    Shared phi([x,y,P(delta),E_x,E_y]) -> causal prefix mean -> per-head A[Y,X].
+    No Gaussian center/width, Pearson estimator, lag bins, or event-age kernel.
     """
     def __init__(self, dim, heads, chunk_size, checkpoint_statistics=True):
         super().__init__()
         self.heads, self.chunk_size = heads, chunk_size
         self.checkpoint_statistics = checkpoint_statistics
-        self.pair = nn.Sequential(nn.Linear(2 * dim, dim), nn.SiLU(), nn.Linear(dim, 2 * heads))
-        self.strength = nn.Sequential(nn.Linear(4, dim), nn.SiLU(), nn.Linear(dim, 1))
+        self.delta_time = FixedSineTime(dim)
+        self.pair_encoder = nn.Sequential(nn.Linear(2 + 3*dim, dim), nn.SiLU(),
+                                          nn.Linear(dim, dim), nn.SiLU())
+        self.matrix_head = nn.Sequential(nn.Linear(dim + 1, dim), nn.SiLU(), nn.Linear(dim, heads))
 
     def build(self, values, times, ids, roles, static, identity):
         tables = {}
-        # Only measured historical dynamic X/Y; future X, static and labels excluded.
+        # Pair raw historical dynamic observations only. Pairing X<=Y means a Y
+        # prefix automatically excludes both later X and later Y observations.
         xs = torch.where((roles == 0) & ~static)[0]
         ys = torch.where((roles == 1) & ~static)[0]
         for a in torch.unique(ids[xs]):
@@ -110,44 +112,76 @@ class SoftLagCorrelation(nn.Module):
             for b in torch.unique(ids[ys]):
                 yi = ys[ids[ys] == b]
                 yi = yi[times[yi].argsort(stable=True)]
-                parameters = self.pair(torch.cat((identity[a], identity[b]))).reshape(2, self.heads)
-                center, width = F.softplus(parameters[0]), F.softplus(parameters[1]) + 1e-6
-                blocks = []
+                blocks, counts = [], []
                 for nodes in yi.split(self.chunk_size):
-                    def moments(x, y, tx, ty, center, width):
-                        gap = ty[:, None] - tx[None, :]
-                        w = torch.exp(-.5 * ((gap[..., None] - center) / width).square())
-                        w = w * (gap >= 0)[..., None]
-                        x, y = x[None, :, None], y[:, None, None]
-                        return torch.stack((w.sum(1), (w*x).sum(1), (w*y).sum(1),
-                            (w*x*x).sum(1), (w*y*y).sum(1), (w*x*y).sum(1), w.square().sum(1)), -1)
-                    args = (values[xi], values[nodes], times[xi], times[nodes], center, width)
-                    blocks.append(checkpoint(moments, *args, use_reentrant=False) if (
-                        self.checkpoint_statistics and self.training and torch.is_grad_enabled()) else moments(*args))
-                prefix = torch.cat(blocks).cumsum(0)
-                tables[(int(a), int(b))] = LagTable(center, width, times[yi], prefix)
+                    sums, numbers = [], []
+                    for sources in xi.split(self.chunk_size):
+                        def features(x, y, tx, ty, ex, ey):
+                            gap = ty[:, None] - tx[None, :]
+                            legal = gap >= 0
+                            shape = gap.shape
+                            pair = torch.cat((x[None, :, None].expand(*shape, 1),
+                                y[:, None, None].expand(*shape, 1),
+                                self.delta_time(gap.clamp_min(0)),
+                                ex.expand(*shape, -1), ey.expand(*shape, -1)), -1)
+                            encoded = self.pair_encoder(pair)
+                            return (encoded * legal[..., None]).sum(1)
+                        args = (values[sources], values[nodes], times[sources], times[nodes], identity[a], identity[b])
+                        sums.append(checkpoint(features, *args, use_reentrant=False) if (
+                            self.checkpoint_statistics and self.training and torch.is_grad_enabled()) else features(*args))
+                        numbers.append((times[sources][None] <= times[nodes, None]).sum(1))
+                    blocks.append(torch.stack(sums).sum(0))
+                    counts.append(torch.stack(numbers).sum(0))
+                tables[(int(a), int(b))] = PairFeatureTable(times[yi],
+                    torch.cat(blocks).cumsum(0), torch.cat(counts).cumsum(0))
         return tables
 
     def evaluate(self, table, cutoffs):
-        """Return [heads, receivers] log strength and validity at each cutoff."""
+        """Per-pair log A [heads, cutoffs], plus supported [heads, cutoffs]."""
         degree = torch.searchsorted(table.times.contiguous(), cutoffs.contiguous(), right=True)
-        s = table.prefix[(degree - 1).clamp_min(0)]
-        s = torch.where((degree > 0)[:, None, None], s, 0.)
-        mass, sx, sy, sxx, syy, sxy, sw2 = s.unbind(-1)
-        z = mass.clamp_min(1e-8)
-        mx, my = sx/z, sy/z
-        vx, vy = (sxx/z - mx.square()).clamp_min(0), (syy/z - my.square()).clamp_min(0)
-        rho = ((sxy/z - mx*my) / (vx*vy).clamp_min(1e-16).sqrt()).clamp(-1, 1)
-        effective = mass.square() / sw2.clamp_min(1e-16)
-        valid = (mass > 1e-8) & (vx > 1e-8) & (vy > 1e-8)
-        features = torch.stack((rho, rho.square(), effective.log1p(), mass.log1p()), -1)
-        # Non-positive log strength; negative correlation is retained as a feature.
-        strength = F.logsigmoid(self.strength(features).squeeze(-1))
-        return strength.T, valid.T
+        index = (degree - 1).clamp_min(0)
+        sums = torch.where((degree > 0)[:, None], table.prefix[index], 0.)
+        count = torch.where(degree > 0, table.counts[index], 0)
+        mean = sums / count.clamp_min(1)[:, None]
+        count_feature = count.to(mean.dtype).log1p()[:, None]
+        score = F.logsigmoid(self.matrix_head(torch.cat((mean, count_feature), -1))).T
+        supported = (count > 0)[None].expand(self.heads, -1)
+        # No pairs means unknown relation: neutral A=1, not a fabricated zero edge.
+        return torch.where(supported, score, 0.), supported
+
+    def log_matrix(self, tables, cutoffs, x_ids, y_ids):
+        """Materialize compact [cutoffs, heads, Y variables, X variables].
+
+        Axes are explicitly supplied IDs, not raw column offsets. All receivers
+        at the same cutoff share this variable matrix; node edges only look it up.
+        """
+        if not len(x_ids) or not len(y_ids):
+            shape = (len(cutoffs), self.heads, len(y_ids), len(x_ids))
+            return cutoffs.new_zeros(shape), torch.zeros(shape, dtype=torch.bool, device=cutoffs.device)
+        rows, supports = [], []
+        for b in y_ids:
+            columns, known = [], []
+            for a in x_ids:
+                table = tables.get((int(a), int(b)))
+                if table is None:
+                    score = cutoffs.new_zeros(self.heads, len(cutoffs))
+                    support = torch.zeros_like(score, dtype=torch.bool)
+                else:
+                    score, support = self.evaluate(table, cutoffs)
+                columns.append(score.T)
+                known.append(support.T)
+            rows.append(torch.stack(columns, -1))
+            supports.append(torch.stack(known, -1))
+        return torch.stack(rows, -2), torch.stack(supports, -2)
+
+    def matrix(self, tables, cutoffs, x_ids, y_ids):
+        """Return positive A and support mask, both [cutoffs, heads, Y, X]."""
+        log_a, supported = self.log_matrix(tables, cutoffs, x_ids, y_ids)
+        return log_a.exp(), supported
 
 
 class RoutedAttention(nn.Module):
-    """Standard SDPA; positive lag prior enters BEFORE the only V aggregation."""
+    """Standard SDPA; variable-matrix log prior enters BEFORE the only V aggregation."""
     def __init__(self, dim, heads, dropout, chunk_size, backend='sdpa'):
         super().__init__()
         self.heads, self.head_dim = heads, dim // heads
@@ -180,20 +214,18 @@ class RoutedAttention(nn.Module):
             legal = gap >= 0
             bias = query.new_zeros(self.heads, len(times), len(mt))
             if estimator is not None:
-                for source_id in torch.unique(mids):
-                    src = torch.where(mids == source_id)[0]
-                    column = query.new_zeros(self.heads, len(times), len(src))
-                    for b in torch.unique(receivers):
-                        dst = torch.where(receivers == b)[0]
-                        table = tables.get((int(source_id), int(b)))
-                        if table is not None and not bool(static[src].all()):
-                            score, supported = estimator.evaluate(table, times[dst])
-                            log_kernel = -.5 * ((gap[dst][:, src][None] - table.center[:, None, None])
-                                               / table.width[:, None, None]).square()
-                            prior = torch.where(supported[..., None], score[..., None] + log_kernel, 0.)
-                            prior = torch.where(static[src][None, None], 0., prior)
-                            column = column.index_copy(1, dst, prior)
-                    bias = bias.index_copy(2, src, column)
+                # Actual variable matrix, then node-to-variable lookup. A does not
+                # vary by source timestamp; delta enters its generator only.
+                x_ids = torch.unique(mids[~static], sorted=True)
+                y_ids = torch.unique(receivers, sorted=True)
+                if len(x_ids):
+                    log_a, _ = estimator.log_matrix(tables, times, x_ids, y_ids)
+                    row = torch.searchsorted(y_ids, receivers)
+                    selected = log_a[torch.arange(len(times), device=times.device), :, row, :]
+                    dynamic = torch.where(~static)[0]
+                    col = torch.searchsorted(x_ids, mids[dynamic])
+                    prior = selected[:, :, col].permute(1, 0, 2)
+                    bias = bias.index_copy(2, dynamic, prior)
             bias = bias.masked_fill(~legal[None], -torch.inf)
             bias = torch.cat((bias, bias.new_zeros(self.heads, len(times), 1)), -1)
             qq = q[:, start:stop]
@@ -240,19 +272,20 @@ class DecayMPGNN(nn.Module):
         self.memory = DecayMemory(hid_dim)
         self.layers = nn.ModuleList([DecayMessagePassing(hid_dim, dropout, receiver_chunk_size,
                                                         checkpoint_messages) for _ in range(n_layer)])
-        self.lag = SoftLagCorrelation(hid_dim, num_heads, receiver_chunk_size, checkpoint_messages)
+        self.relation = NeuralRelationMatrix(hid_dim, num_heads, receiver_chunk_size, checkpoint_messages)
         options = (hid_dim, num_heads, dropout, receiver_chunk_size, attention_backend)
         self.fusion, self.query_y, self.query_x = (RoutedAttention(*options) for _ in range(3))
         self.readout = nn.Sequential(nn.Linear(hid_dim, hid_dim), nn.SiLU(), nn.Linear(hid_dim, 1))
 
     def protocol(self):
-        return dict(architecture='DecayMPGNN v1',
+        return dict(architecture='DecayMPGNN v2 neural relation matrix',
             node_encoding='Linear([value || fixed standard sin/cos(real time)]) + variable embedding',
             node_type='role and static/dynamic embeddings in memory, messages and Q/K/V',
             within='separate X and Y causal MPGNN; cross-variable edges enabled in BOTH',
             memory='shared GRU-D-inspired decay memory; independent per-variable states',
-            lag='learned Gaussian soft groups + prefix weighted Pearson; NOT classical DCF',
-            lag_centers='global variable-pair/head parameters; strengths depend on history prefix',
+            relation='shared pair MLP([x,y,sin/cos(delta),E_x,E_y]) -> prefix mean -> per-head sigmoid matrix',
+            relation_matrix='[B,H,V_Y,V_X] at forecast origin; prefix A(t) for historical receivers',
+            relation_lookup='same variable-pair element for all source nodes; no edge Gaussian/lag kernel',
             relation_inputs='historical dynamic raw X/Y only; no future X or Y labels',
             fusion='X->Y SDPA with additive log prior; zero K/V null slot; no output-level matrix fusion',
             decoder='Y memory then X memory; source_time <= query_time; independent target queries',
@@ -261,7 +294,7 @@ class DecayMPGNN(nn.Module):
             no_top_k=True, auxiliary_loss=False, prefix_causal=True,
             parameter_count=sum(p.numel() for p in self.parameters()),
             time_units='unchanged dataset-provided timestamps',
-            complexity='pairwise within-role messages and X/Y statistics; receiver chunks; recurrent memory is sequential')
+            complexity='pairwise MPGNN and neural X/Y features; two-axis pair chunks; causal prefix sums')
 
     def encode_observations(self, values, times, ids, roles):
         static = self.is_static[ids]
@@ -319,17 +352,17 @@ class DecayMPGNN(nn.Module):
             source = source[keep]
             val, tt, vi, role = (x[b, source] for x in (values, times, ids, roles))
             h, static, types = self.encode_observations(val, tt, vi, role)
-            tables = self.lag.build(val, tt, vi, role, static, self.variable.weight)
+            tables = self.relation.build(val, tt, vi, role, static, self.variable.weight)
             x = (role == 0) | (role == 2)
             y = ~x
             fused = self.fusion(h[y], h[x], tt[y], tt[x], vi[y], vi[x], types[y], types[x],
-                                static[x], self.lag, tables)
+                                static[x], self.relation, tables)
             target_ids, target_times = ids[b, dst], times[b, dst]
             query = self.time(target_times) + self.variable(target_ids)
             query_types = self.node_type(torch.ones_like(target_ids))
             query = self.query_y(query, fused, target_times, tt[y], target_ids, vi[y],
                                  query_types, types[y], static[y])
             query = self.query_x(query, h[x], target_times, tt[x], target_ids, vi[x],
-                                 query_types, types[x], static[x], self.lag, tables)
+                                 query_types, types[x], static[x], self.relation, tables)
             output[b, dst] = self.readout(query).squeeze(-1)
         return output[..., None]

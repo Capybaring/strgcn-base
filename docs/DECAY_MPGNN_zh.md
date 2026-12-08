@@ -1,6 +1,6 @@
-# 双路时间衰减记忆、MPGNN 与软滞后路由
+# DecayMPGNN v2：双路衰减记忆、MPGNN 与神经关系矩阵
 
-本入口新增独立模型 `DecayMPGNN`，保留所有旧模型和入口。两路内部均允许跨变量
+本入口使用模型 `DecayMPGNN` v2，保留所有旧模型和入口。两路内部均允许跨变量
 消息传递，尚未启用外生通道独立。不是原始 DCF 或完整 GRU-D 的复现。
 
 ## 运行
@@ -47,7 +47,7 @@ Y：逐变量衰减记忆          X：逐变量衰减记忆
    + 因果 MPGNN              + 因果 MPGNN
    允许跨 Y 变量             允许跨 X 变量
         |                        |
-        +-------- X→Y lag SDPA --+
+        +-------- X→Y matrix SDPA --+
                     |
 查询：目标时间 P(t) + 目标变量 embedding
                     |
@@ -87,33 +87,54 @@ role 0/1/2/3 分别表示历史 X、历史 Y、已知未来 X、未来 Y 查询�
 对合法邻居按数量取均值，再用 GRUCell 更新接收节点。没有 QK、邻居 softmax 或 attention。
 两个角色图独立运行，不存在路内 Y→X 或 X→Y 的隐含路径。
 
-## 软滞后相关：历史前缀统计，不是原始 DCF
+## 神经关系矩阵：DCF 配对思想 + 深度网络
 
-每个 X/Y 变量对、每个头从变量 embedding 学习正的中心 ell 和宽度 sigma。
-它们跨窗口共享；窗口/前缀条件化的是关系强度，不宣称每个窗口独立估计了新中心。
-对原始历史动态值的观测对计算：
+v2 完全替换 v1 的高斯软分组/加权 Pearson 模块。输入仍使用标准化的历史原始动态
+X/Y 观测，避免 MPGNN 跨变量混合后的表示使变量对含义模糊。对每个变量对和合法观测对：
 
-`w_pq = exp(-0.5*((t_y-t_x-ell)/sigma)^2) * 1[t_x<=t_y]`。
+`u_pq = phi([x_p || y_q || P_delta(t_y-t_x) || E_x || E_y])`，仅保留 `t_x<=t_y`。
 
-按 Y 时间累积 7 个充分统计量：`w, w*x, w*y, w*x², w*y², w*x*y, w²`。
-每个接收时刻仅取不晚于它的 Y 前缀；因此不存在整窗统计对较早节点的泄漏。
-从这些统计量得到局部加权 Pearson rho、质量 mass、集中程度
-`n_eff=mass²/sum(w²)`。`n_eff` 不是独立样本数。
-共享小网络输入 `[rho,rho²,log1p(n_eff),log1p(mass)]`，生成非正 log-strength。
-负相关和正相关都保留，不能把负相关一律丢掉。
+`P_delta` 为标准固定正余弦，phi 为共享两层 MLP + SiLU。按历史 Y 时间排序，累积
+神经特征和合法配对数量。每个时刻取历史前缀均值，拼接 `log1p(pair_count)` 输入
+共享矩阵头，再经逐头 sigmoid 得到变量对关系强度。
 
-最终每条融合边的读取先验：
+```text
+历史原始 X/Y 的内容、真实时间、变量身份
+                      |
+合法观测对 -> [x,y,P_delta(Δt),E_x,E_y]
+                      |
+               共享观测对 MLP
+                      |
+               每变量对前缀均值
+                      |
+                 矩阵头 + sigmoid
+                      |
+              A[样本,头,Y变量,X变量]
+                      |
+内生/外生节点变量身份 -> 查表 A[h,c_i,c_j]
+                      |
+内容分数 S -> softmax(S + log A) -> 一次聚合 V
+```
 
-`log G_ij = log_strength_ab,h(prefix_i) - 0.5*((t_i-t_j-ell_ab,h)/sigma_ab,h)^2`。
+**矩阵行是 Y，列是 X。** 历史接收节点使用 A(t_i)，未来查询使用完整历史矩阵 A(T0)。
+同一前缀下，同一变量对的所有源节点使用相同元素，不再按融合边年龄乘高斯核。
+这是一张使用 Δt 学习出的变量级关系矩阵，不能声称它还显式输出最佳滞后或完整影响曲线。
+未来融合边的 Δt 仅用于时间合法性；路内衰减机制保持不变。
 
-`SDPA(Q_Y,K_X,V_X,attn_mask=causal_mask+log_G)` 仅聚合一次 V；不是用矩阵输出再融合。
-没有统计支持/零方差时使用中性先验 `log G=0`，回退到内容 attention；静态源同样使用
-中性背景先验。每个 attention 含固定零 K/V 槽，可以拒绝所有真实消息。
-没有合法真实源时保持输入，输出投影不含 bias，避免空邻域伪消息。
+模块 `model.relation` 提供：
+- `build(values,times,ids,roles,static,variable_embeddings)`：一条样本的前缀表。
+- `matrix(tables,cutoffs,x_ids,y_ids)`：正值 A 和支持 mask，均为
+  `[cutoff数,heads,Y变量数,X变量数]`。变量轴顺序由传入 IDs 指定。
+- `log_matrix(...)`：同形状的 log A，直接用于 attention。batch 由模型逐样本处理；
+  同一预测起点的结果组合即 `[B,H,V_Y,V_X]`。
 
-原始 DCF 使用固定时间差硬分组与全局标准化贡献。本实现改为可学习高斯软分组和局部
-加权 Pearson，属于研究实现。没有 Top-K、手调 lag bins/max 或新增辅助损失。
-宽度收缩、稀疏支持及共同趋势仍可能造成伪相关；MSE 学出的路由不等于真实因果效应。
+没有合法历史配对时使用中性 A=1，支持 mask=False；不能把未知关系当作负关系删边。
+静态背景不参与时间配对，使用中性先验。零 K/V 槽与无合法真实源时保持输入的逻辑不变。
+矩阵没有 Top-K、相关阈值、lag bins/max、中心或带宽参数，也不加入辅助损失；共享隐藏
+宽度复用 hid_dim，矩阵头数复用 attention heads。学习目标仍为既有预测 MSE。
+
+这是受 DCF 时间差配对思想启发的研究模块，不计算 DCF/Pearson，也不假设关系随 Δt
+单调变化。v1 checkpoint 参数结构与 v2 不兼容，必须新开训练目录，不能复用旧 checkpoint。
 
 ## 时间因果、损失与复杂度
 
@@ -127,9 +148,9 @@ role 0/1/2/3 分别表示历史 X、历史 Y、已知未来 X、未来 Y 查询�
   processed 用既有点级训练 MSE、DAG train-standardized 评价和 checkpoint 选择。
   不同时修改这些实验协议，无 RevIN 或额外损失。
 
-时间记忆按事件时间顺序更新，GPU 上仍含逐变量/时间循环。路内消息和软相关含两两观测
-计算，receiver checkpoint/chunk 降低峰值激活但不改变最坏二次计算量。滞后统计复用前缀，
-同一变量对的先验按变量组广播；仍应先小 batch 验证真实 GPU 吞吐，再放大实验。
+时间记忆按事件时间顺序更新，GPU 上仍含逐变量/时间循环。路内消息和神经配对含两两观测
+计算，receiver checkpoint/chunk 降低峰值激活但不改变最坏二次计算量。神经配对特征复用前缀，
+同一变量对的先验由矩阵查表广播；仍应先小 batch 验证真实 GPU 吞吐，再放大实验。
 不能把小样本 CPU 训练结果当作完整数据性能或显存结论。
 
 ## 验证
@@ -138,16 +159,24 @@ role 0/1/2/3 分别表示历史 X、历史 Y、已知未来 X、未来 Y 查询�
 python -m pytest -q tests/test_decay_mpgnn.py
 ```
 
-测试覆盖软相关与独立直接公式、路由归一化与零槽、SDPA/reference 和 checkpoint 梯度、
+测试覆盖神经矩阵与直接观测对均值公式、Δt/内容梯度、非对称矩阵行列查表、路由归一化与零槽、SDPA/reference 和 checkpoint 梯度、
 跨角色隔离、X 路跨变量路径、时间前缀、未来 X、标签与 padding 防泄漏、排列/同时间集合、
 静态副本、FullExo/HistExo/NoExo，以及四个 record 数据集的合成小样本完整 CLI 训练导出。
-数值稳定阈值仅作浮点保护，不是可调统计显著性阈值。
+未运行完整真实数据或 CUDA 性能实验；配对特征在 X/Y 两个轴上均分块，避免持久存储完整事件对隐藏张量。
 
 参考：
 - GRU-D：https://pmc.ncbi.nlm.nih.gov/articles/PMC5904216/
 - MPNN：https://proceedings.mlr.press/v70/gilmer17a.html
 - DCF：https://adsabs.harvard.edu/pdf/1988ApJ...333..646E
 
-### 本次验证记录
+### v2 验证记录
+
+2026-12-08：同一 CPU 环境下，`tests/test_decay_mpgnn.py`、`tests/test_exen.py`、
+`tests/test_exen_graph_transformer.py`、`tests/test_joint_graph_transformer.py` 共124项通过，
+其中新模型20项。验证了独立公式、真实 Δt/观测内容梯度、矩阵行列查表、同一前缀共享矩阵、
+前缀防泄漏、SDPA/reference 梯度及 record/processed 合成小样本完整训练与导出。
+命令入口 dry-run 和 diff 空白检查通过；未进行完整真实数据或 CUDA 训练。
+
+### v1 验证记录（历史版本）
 
 2026-12-08：Python 3.12.4、PyTorch 2.15.0、CPU。新模型及 ExEn / ExEnGraphTransformer / JointGraphTransformer 匹配回归共121项通过；追加 processed DAG 完整训练/评价导出测试1项通过，合计122项。新模型独立测试共18项。四个 record 训练均使用合成小样本、一轮训练；未执行完整真实数据或 CUDA 性能实验。shell 语法、单次 dry-run、17份配置及 diff 空白检查通过。

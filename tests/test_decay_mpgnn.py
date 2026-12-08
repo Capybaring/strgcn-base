@@ -10,7 +10,7 @@ import torch
 import yaml
 
 from models import DecayMPGNN
-from models.STRGCN.DecayMPGNN import RoutedAttention, SoftLagCorrelation
+from models.STRGCN.DecayMPGNN import RoutedAttention, NeuralRelationMatrix
 from test_tpatch_records import make_data
 from test_exen_processed import archive
 
@@ -43,38 +43,64 @@ def test_standard_time_encoding_and_shared_initial_projection():
     assert m.encoder.in_features == 9
 
 
-def test_soft_correlation_matches_direct_weighted_pearson_at_each_prefix():
+def test_neural_matrix_matches_explicit_pair_mean_and_prefix():
     torch.manual_seed(0)
-    lag = SoftLagCorrelation(8, 2, 2, False).double()
+    relation = NeuralRelationMatrix(8, 2, 2, False).double()
     values = torch.tensor([1., 3., 2., 2., 6., 4.], dtype=torch.float64)
     times = torch.tensor([0., 2., 5., 1., 3., 6.], dtype=torch.float64)
     ids = torch.tensor([0, 0, 0, 1, 1, 1])
     roles = torch.tensor([0, 0, 0, 1, 1, 1])
-    identity = torch.randn(2, 8, dtype=torch.float64)
-    table = lag.build(values, times, ids, roles, torch.zeros(6, dtype=torch.bool), identity)[(0, 1)]
-    cutoffs = torch.tensor([-.1, 1., 3., 6.], dtype=torch.float64)
-    actual, supported = lag.evaluate(table, cutoffs)
+    identity = torch.randn(4, 8, dtype=torch.float64)
+    tables = relation.build(values, times, ids, roles, torch.zeros(6, dtype=torch.bool), identity)
+    cutoffs = torch.tensor([-.1, 1., 3., 6., 9.], dtype=torch.float64)
+    x_ids, y_ids = torch.tensor([0, 2]), torch.tensor([1, 3])
+    matrix, supported = relation.matrix(tables, cutoffs, x_ids, y_ids)
+    assert matrix.shape == (5, 2, 2, 2)
+    assert torch.equal(matrix[:, :, 1], torch.ones_like(matrix[:, :, 1]))
+    assert not supported[:, :, 1].any()
     for i, cutoff in enumerate(cutoffs):
-        gap = times[3:, None] - times[None, :3]
-        w = torch.exp(-.5*((gap[..., None]-table.center)/table.width).square())
-        w *= ((gap >= 0) & (times[3:, None] <= cutoff))[..., None]
-        mass = w.sum((0, 1))
-        z = mass.clamp_min(1e-8)
-        x, y = values[None, :3, None], values[3:, None, None]
-        mx, my = (w*x).sum((0, 1))/z, (w*y).sum((0, 1))/z
-        vx = ((w*x*x).sum((0, 1))/z-mx.square()).clamp_min(0)
-        vy = ((w*y*y).sum((0, 1))/z-my.square()).clamp_min(0)
-        rho = (((w*x*y).sum((0, 1))/z-mx*my)/(vx*vy).clamp_min(1e-16).sqrt()).clamp(-1, 1)
-        effective = mass.square()/w.square().sum((0, 1)).clamp_min(1e-16)
-        expected = torch.nn.functional.logsigmoid(lag.strength(torch.stack(
-            (rho, rho.square(), effective.log1p(), mass.log1p()), -1)).squeeze(-1))
-        torch.testing.assert_close(actual[:, i], expected)
-        assert torch.equal(supported[:, i], (mass > 1e-8) & (vx > 1e-8) & (vy > 1e-8))
+        pairs = []
+        for q in range(3, 6):
+            for p in range(3):
+                if times[p] <= times[q] <= cutoff:
+                    inp = torch.cat((values[p:p+1], values[q:q+1],
+                        relation.delta_time((times[q]-times[p])[None])[0], identity[0], identity[1]))
+                    pairs.append(relation.pair_encoder(inp))
+        if pairs:
+            mean = torch.stack(pairs).mean(0)
+            count = mean.new_tensor([len(pairs)]).log1p()
+            expected = relation.matrix_head(torch.cat((mean,count))).sigmoid()
+            torch.testing.assert_close(matrix[i,:,0,0], expected)
+        else:
+            assert not supported[i].any()
+            assert (matrix[i] == 1).all()
+    # Complete-history A is reused for every future query, without an age kernel.
+    torch.testing.assert_close(matrix[-1], matrix[-2])
+
+
+def test_relation_generator_uses_delta_and_values_without_bins_or_gaussian():
+    torch.manual_seed(13)
+    relation = NeuralRelationMatrix(8,2,2,False)
+    values = torch.tensor([1.,3.,2.,4.], requires_grad=True)
+    times = torch.tensor([0.,.1,.2,.4], requires_grad=True)
+    ids, roles = torch.tensor([0,0,1,1]), torch.tensor([0,0,1,1])
+    static, identity = torch.zeros(4,dtype=torch.bool), torch.randn(2,8)
+    def get(v,t):
+        tables = relation.build(v,t,ids,roles,static,identity)
+        return relation.matrix(tables,t.new_tensor([10.]),torch.tensor([0]),torch.tensor([1]))[0]
+    before = get(values,times)
+    # Keep every legal pair, modify only real elapsed times.
+    shifted = times.detach().clone(); shifted[2:] += 3.
+    assert not torch.allclose(before,get(values,shifted),atol=1e-7,rtol=1e-7)
+    before.sum().backward()
+    assert times.grad.abs().sum() > 0
+    assert values.grad.abs().sum() > 0
+    assert not any('center' in n or 'width' in n for n,_ in relation.named_parameters())
 
 
 def test_routing_prior_is_inside_standard_attention_with_null_not_output_gate():
     torch.manual_seed(3)
-    lag = SoftLagCorrelation(8, 2, 8, False)
+    lag = NeuralRelationMatrix(8, 2, 8, False)
     values, times = torch.tensor([1., 2., 3., 4.]), torch.tensor([0., .1, .2, .3])
     ids, roles = torch.tensor([0, 1, 0, 1]), torch.tensor([0, 1, 0, 1])
     tables = lag.build(values, times, ids, roles, torch.zeros(4, dtype=torch.bool), torch.randn(2, 8))
@@ -85,11 +111,8 @@ def test_routing_prior_is_inside_standard_attention_with_null_not_output_gate():
     q = layer.split(layer.q(layer.norm(query+qtypes)))
     k = layer.split(layer.k(layer.norm(memory+mtypes)))
     v = layer.split(layer.v(layer.norm(memory+mtypes)))
-    table = tables[(0, 1)]
-    score, valid = lag.evaluate(table, qt)
-    logprior = score[..., None]-.5*((qt[None, :, None]-mt[None, None]-table.center[:, None, None])
-                                  /table.width[:, None, None]).square()
-    logprior = torch.where(valid[..., None], logprior, 0.)
+    score, valid = lag.evaluate(tables[(0, 1)], qt)
+    logprior = torch.where(valid, score, 0.)[..., None].expand(-1,-1,len(mt))
     logits = torch.cat((q@k.transpose(-1,-2)/2.+logprior, torch.zeros(2,2,1)), -1)
     value = torch.cat((v, torch.zeros(2,1,4)), 1)
     message = (logits.softmax(-1)@value).transpose(0,1).reshape(2,8)
@@ -97,6 +120,36 @@ def test_routing_prior_is_inside_standard_attention_with_null_not_output_gate():
     expected = expected+layer.ffn(layer.ffn_norm(expected))
     actual = layer(query,memory,qt,mt,torch.ones(2,dtype=torch.long),torch.zeros(2,dtype=torch.long),
                    qtypes,mtypes,torch.zeros(2,dtype=torch.bool),lag,tables)
+    torch.testing.assert_close(actual,expected)
+
+
+def test_variable_matrix_row_column_lookup_with_multiple_targets_and_static_source():
+    torch.manual_seed(9)
+    layer = RoutedAttention(8,2,0.,2,'sdpa')
+    # Matrix axes sorted by IDs: Y=[1,3], X=[0,2]. Deliberately non-symmetric.
+    a = torch.tensor([[[.1,.8],[.6,.3]], [[.7,.2],[.4,.9]]])
+    class Estimator:
+        def log_matrix(self,tables,cutoffs,x_ids,y_ids):
+            assert x_ids.tolist() == [0,2]
+            return a[:,torch.searchsorted(torch.tensor([1,3]),y_ids)].log()[None].expand(len(cutoffs),-1,-1,-1),None
+    query,memory = torch.randn(3,8),torch.randn(4,8)
+    qids,mids = torch.tensor([3,1,3]),torch.tensor([2,0,4,2])
+    qt,mt = torch.tensor([.6,.7,.8]),torch.tensor([.1,.2,.3,.4])
+    qtypes,mtypes = torch.randn(3,8),torch.randn(4,8)
+    static = torch.tensor([False,False,True,False])
+    q = layer.split(layer.q(layer.norm(query+qtypes)))
+    k = layer.split(layer.k(layer.norm(memory+mtypes)))
+    v = layer.split(layer.v(layer.norm(memory+mtypes)))
+    prior = torch.ones(2,3,4)
+    for i,b in enumerate(qids.tolist()):
+        for j,c in enumerate(mids.tolist()):
+            if c != 4:
+                prior[:,i,j] = a[:,[1,3].index(b),[0,2].index(c)]
+    logits = torch.cat((q@k.transpose(-1,-2)/2.+prior.log(),torch.zeros(2,3,1)),-1)
+    message = (logits.softmax(-1)@torch.cat((v,torch.zeros(2,1,4)),1)).transpose(0,1).reshape(3,8)
+    expected = query+layer.out(message)
+    expected += layer.ffn(layer.ffn_norm(expected))
+    actual = layer(query,memory,qt,mt,qids,mids,qtypes,mtypes,static,Estimator(),{})
     torch.testing.assert_close(actual,expected)
 
 
@@ -115,7 +168,7 @@ def test_sdpa_reference_chunking_and_gradients(checkpoint):
         if p.grad is not None:
             assert torch.isfinite(p.grad).all(), name
             torch.testing.assert_close(p.grad,q.grad,atol=2e-5,rtol=2e-3,msg=name)
-    assert a.lag.pair[-1].weight.grad.abs().sum() > 0
+    assert a.relation.pair_encoder[2].weight.grad.abs().sum() > 0
     assert a.memory.rate.grad.abs().sum() > 0
 
 
@@ -143,15 +196,15 @@ def test_history_prefix_relation_and_separate_role_encoders():
     values,times,ids,roles = (inputs[k][0,:9] for k in
         ('batch_value','batch_timestamp','batch_var_idx','batch_node_type'))
     h,static,types = m.encode_observations(values,times,ids,roles)
-    tables = m.lag.build(values,times,ids,roles,static,m.variable.weight)
+    tables = m.relation.build(values,times,ids,roles,static,m.variable.weight)
     altered = values.clone()
     altered[times >= .5] += 100
     hh,_,_ = m.encode_observations(altered,times,ids,roles)
     torch.testing.assert_close(h[times < .5],hh[times < .5])
-    other = m.lag.build(altered,times,ids,roles,static,m.variable.weight)
+    other = m.relation.build(altered,times,ids,roles,static,m.variable.weight)
     for key in tables:
-        for x,y in zip(m.lag.evaluate(tables[key],torch.tensor([.3])),
-                       m.lag.evaluate(other[key],torch.tensor([.3]))):
+        for x,y in zip(m.relation.evaluate(tables[key],torch.tensor([.3])),
+                       m.relation.evaluate(other[key],torch.tensor([.3]))):
             torch.testing.assert_close(x,y)
     changed_y = values.clone(); changed_y[roles == 1] += 20
     other,_,_ = m.encode_observations(changed_y,times,ids,roles)
@@ -196,12 +249,12 @@ def test_history_only_ignores_future_x_and_future_x_never_estimates_relations():
     changed['batch_timestamp'][0,10] = float('nan')
     torch.testing.assert_close(m(**changed),before)
     captured = []
-    original = m.lag.build
+    original = m.relation.build
     def build(*args):
         table = original(*args)
         captured.append(table)
         return table
-    m.lag.build = build
+    m.relation.build = build
     m.include_future_x = True
     m(**inputs)
     changed = {k:v.clone() for k,v in inputs.items()}

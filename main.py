@@ -468,7 +468,7 @@ def main(args):
                     parameter_count=sum(param.numel() for param in model.parameters()))
             if model_config['model_name'] == 'DecayMPGNN':
                 protocol['graph_operator'] = model.protocol()
-                protocol['relation_scope'] = 'dual_role_decay_memory_mpgnn_prefix_soft_lag'
+                protocol['relation_scope'] = 'dual_role_decay_memory_mpgnn_prefix_neural_matrix'
             if model_config['model_name'] == 'JointGraphTransformer':
                 protocol['graph_operator'] = model.protocol()
                 protocol['known_future_exogenous_var_ids'] = sorted(train_dataset.known_future_exogenous_var_ids)
@@ -549,7 +549,7 @@ def main(args):
                 )
             if model_config['model_name'] == 'DecayMPGNN':
                 protocol['graph_operator'] = model.protocol()
-                protocol['relation_scope'] = 'dual_role_decay_memory_mpgnn_prefix_soft_lag'
+                protocol['relation_scope'] = 'dual_role_decay_memory_mpgnn_prefix_neural_matrix'
             if model_config['model_name'] == 'JointGraphTransformer':
                 protocol['graph_operator'] = model.protocol()
                 protocol['known_future_exogenous_var_ids'] = sorted(train_dataset.known_future_exogenous_var_ids)

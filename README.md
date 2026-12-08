@@ -432,10 +432,10 @@ COMPARE=1 BATCH_SIZE=32 bash scripts/run_input_graph_query_fusion.sh all all --d
 四个记录数据集支持 `--interpolation linear` 做窗口内线性输入插值，
 [批量运行命令及端点策略](models/regular/README.md#四个记录数据集的线性插值)见规则模型说明。
 
-## DecayMPGNN: 双路衰减记忆与软滞后融合
+## DecayMPGNN v2: 双路衰减记忆与神经关系矩阵
 
-两路均采用逐变量时间衰减记忆 + 路内跨变量 MPGNN，X→Y 用历史前缀软滞后相关引导标准 SDPA；共享值/正余弦时间/变量编码，未来双记忆查询，保留既有 MSE 与输入消融。
-这是一项研究实现，软相关模块不是经典 DCF。详见 [结构、因果协议与运行命令（中文）](docs/DECAY_MPGNN_zh.md)。
+两路均采用逐变量时间衰减记忆 + 路内跨变量 MPGNN，X→Y 用历史观测对内容、Δt 和变量身份生成关系矩阵，再查表引导标准 SDPA；共享值/正余弦时间/变量编码，未来双记忆查询，保留既有 MSE 与输入消融。
+这是受 DCF 配对思想启发的神经矩阵估计器，不输出 DCF 曲线，已移除 v1 的高斯核和 Pearson 估计。详见 [结构、因果协议与运行命令（中文）](docs/DECAY_MPGNN_zh.md)。
 
 ```bash
 bash scripts/run_decay_mpgnn.sh activity --device cuda:2
