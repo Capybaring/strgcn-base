@@ -1,0 +1,40 @@
+{
+  "baseline": "3e5c37d",
+  "torch": "2.15.0",
+  "device": "cpu",
+  "gpu": null,
+  "synthetic": true,
+  "batch_size": 1,
+  "history_points": 24,
+  "observed_nodes_per_sample": 336,
+  "query_nodes_per_sample": 48,
+  "checkpoint": true,
+  "max_prediction_abs_difference": 8.940696716308594e-08,
+  "max_parameter_gradient_abs_difference": 9.5367431640625e-07,
+  "scope": "model forward + masked MSE + backward; excludes optimizer/data/validation",
+  "timings": {
+    "baseline": {
+      "median_ms": 193.5272909977357,
+      "trials_ms": [
+        194.9594999969122,
+        190.93345799774397,
+        192.48333299765363,
+        193.5272909977357,
+        196.0565420013154
+      ],
+      "peak_cuda_allocated_bytes": null
+    },
+    "optimized": {
+      "median_ms": 64.90041699726135,
+      "trials_ms": [
+        61.812125000869855,
+        69.4841250005993,
+        66.76654200418852,
+        63.65695800195681,
+        64.90041699726135
+      ],
+      "peak_cuda_allocated_bytes": null
+    }
+  },
+  "speedup": 2.981911364389263
+}

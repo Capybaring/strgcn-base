@@ -31,7 +31,13 @@ def main():
     parser.add_argument('--small-model', action='store_true')
     parser.add_argument('--max-samples-per-split', type=int)
     parser.add_argument('--plan-only', action='store_true')
+    parser.add_argument('--profile-steps', type=int, default=0,
+                        help='Print synchronized timing for the first N training batches')
+    parser.add_argument('--no-checkpoint', action='store_true',
+                        help='Trade more memory for less backward recomputation')
     args = parser.parse_args()
+    if args.profile_steps < 0:
+        parser.error('profile-steps must be nonnegative')
     for value in (args.epochs, args.layers, args.chunk_size, args.batch_size, args.max_samples_per_split):
         if value is not None and value < 1:
             parser.error('Epochs, layers, chunks, batch size and sample limit must be positive')
@@ -44,6 +50,7 @@ def main():
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
     manifest = dict(model='DecayMPGNN', architecture_version='decay_mpgnn_neural_matrix_v2',
+        execution_version='batched_memory_blocked_relations_v1',
         arguments={k: str(v) if isinstance(v, Path) else v for k,v in vars(args).items()},
         commit=subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
         diagnostic=bool(args.small_model or args.max_samples_per_split or args.epochs < 30),
@@ -71,11 +78,14 @@ def main():
                 data['data_processor_params']['max_samples_per_split' if records else 'max_windows_per_split'] = args.max_samples_per_split
             params = config['model_config']['model_params']
             params.update(n_layer=args.layers, receiver_chunk_size=args.chunk_size, include_future_x=mode == 'FullExo')
+            if args.no_checkpoint:
+                params['checkpoint_messages'] = False
             if args.small_model:
                 params.update(hid_dim=8, num_heads=2, dropout=0.)
             train = config['train_config']
             train['random_seed'] = args.seed
             train['trainer_params']['max_epoch_num'] = args.epochs
+            train['trainer_params']['profile_steps'] = args.profile_steps
             if args.batch_size:
                 train['batch_size'] = args.batch_size
             run = output/mode/dataset

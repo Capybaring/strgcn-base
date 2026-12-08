@@ -180,3 +180,54 @@ python -m pytest -q tests/test_decay_mpgnn.py
 ### v1 验证记录（历史版本）
 
 2026-12-08：Python 3.12.4、PyTorch 2.15.0、CPU。新模型及 ExEn / ExEnGraphTransformer / JointGraphTransformer 匹配回归共121项通过；追加 processed DAG 完整训练/评价导出测试1项通过，合计122项。新模型独立测试共18项。四个 record 训练均使用合成小样本、一轮训练；未执行完整真实数据或 CUDA 性能实验。shell 语法、单次 dry-run、17份配置及 diff 空白检查通过。
+## 执行性能优化与主目录运行
+
+本轮优化保持 v2 神经关系矩阵、时间前缀、静态变量、损失和参数名称/形状：
+
+- 每个样本内，独立变量的 GRU 状态按时间步批量执行；同变量同时间观测仍先取均值。
+  输出一次聚合写回，避免每个观测复制整张节点张量。递推仍有时间依赖。
+- MPGNN 的源/接收投影和衰减率移出分块循环；按物理时间裁剪当前块不可能读取的来源。
+- 神经关系特征按观测块计算，再按变量对聚合成原有因果前缀表。
+- 变量矩阵批量评估；同一次 routed attention 中重复的查询时间复用矩阵。
+- SDPA 使用四维 `[1, heads, query, head_dim]` 输入。实际融合内核取决于 CUDA、
+  PyTorch、GPU、精度和 additive mask，不能仅凭 `attention_backend=sdpa` 判断。
+
+浮点求和/矩阵乘法顺序会改变，不承诺逐位相同；state_dict 仍兼容旧 v2 checkpoint。
+参数相关值只在当前 forward 内复用，不跨优化步骤缓存。少量时间/变量元数据传回 CPU
+生成调度，替代内层循环频繁的 GPU 标量读取；观测值与可学习计算保持在原设备。
+
+CPU 合成基准（PyTorch 2.15.0、单线程、B=1、336输入节点+48查询、D=32/H=4）：
+对照 `3e5c37d`，相同输入/权重，训练模式、checkpoint 开启，2次预热、5次计时；
+forward + masked MSE + backward 中位数 **193.53ms → 64.90ms，约2.98倍**。
+不含加载、optimizer、验证；不是实际 Activity 数据或 GPU 吞吐，不能直接换算 epoch。
+确定性 eval 下最大预测误差8.94e-8，最大参数梯度误差9.54e-7。
+原始结果：`reports/decay_mpgnn_cpu_optimization.json`。
+
+在已有训练环境中使用主目录及远程名 `strgcn-base`：
+
+```bash
+cd /home/ybhuo/hq/STRGCN
+git pull --ff-only strgcn-base master
+
+TPATCH_DATA_ROOT=/home/ybhuo/hq/STRGCN/data/tpatch-data \
+INPUT_MODE=FullExo BATCH_SIZE=32 PROFILE_STEPS=5 \
+bash scripts/run_decay_mpgnn.sh activity --device cuda:2
+```
+
+默认30 epochs、seed3407、chunk64、checkpoint开启，结果使用新的时间戳目录。
+`PROFILE_STEPS=5` 在该次运行的前5个训练batch输出同步计时 `BATCH_TIMING`；
+首批含预热开销，后续 epoch 计时更接近正常吞吐。
+全部四个 record 数据集可把 `activity` 换成 `records`；有无外生对照设置 `INPUT_MODE=compare`。
+`CHECKPOINT_MESSAGES=0` 可关闭重算，但增加显存，建议先保留默认。
+
+独立测相同输入下的前后向加速（先B=1，再按显存增加）：
+
+```bash
+python scripts/benchmark_decay_mpgnn.py --device cuda:2 --batch-size 1 \
+  --output /tmp/decay_mpgnn_cuda_benchmark.json
+python -m pytest -q tests/test_decay_mpgnn.py tests/test_decay_mpgnn_optimization.py
+```
+
+benchmark 使用 `git show 3e5c37d:...` 在内存加载旧算子，不切换目录、不执行 checkout，
+不读取或改写 data、历史结果。比较预测/参数梯度后再计时。checkpoint与NoExo等
+选项含义见上方原模型说明。

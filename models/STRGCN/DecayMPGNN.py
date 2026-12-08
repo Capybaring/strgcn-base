@@ -5,6 +5,7 @@ The output is a per-head variable matrix, not a DCF curve or Gaussian lag kernel
 Historical receivers use prefix matrices; future queries use history only.
 """
 from dataclasses import dataclass
+from bisect import bisect_right
 import math
 
 import torch
@@ -23,19 +24,51 @@ class DecayMemory(nn.Module):
         self.cell = nn.GRUCell(dim, dim)
 
     def forward(self, h, times, ids, static, types):
-        result = h.clone()
-        for variable in torch.unique(ids[~static]):
-            nodes = torch.where((ids == variable) & ~static)[0]
-            nodes = nodes[times[nodes].argsort(stable=True)]
-            state = h.new_zeros(h.shape[-1])
-            last = times[nodes[0]]
-            for time in torch.unique_consecutive(times[nodes]):
-                same = nodes[times[nodes] == time]
-                state = state * torch.exp(-F.softplus(self.rate) * (time - last))
-                state = self.cell((h[same] + types[same]).mean(0), state)
-                result = result.index_copy(0, same, h[same] + state)
-                last = time
-        return result
+        # Metadata determines a ragged schedule; tensor values and elapsed times
+        # stay on device/in autograd. Batch independent variable states per step.
+        groups = {}
+        for i, (variable, time, fixed) in enumerate(zip(
+                ids.detach().cpu().tolist(), times.detach().cpu().tolist(), static.cpu().tolist())):
+            if not fixed:
+                groups.setdefault(variable, {}).setdefault(time, []).append(i)
+        if not groups:
+            return h.clone()
+        sequences = [sorted(group.items()) for _, group in sorted(groups.items())]
+        width = len(sequences)
+        steps = max(map(len, sequences))
+        schedule = [[0] * width for _ in range(steps)]
+        active = [[False] * width for _ in range(steps)]
+        nodes, inverse, counts, representatives, positions = [], [], [], [], []
+        for variable, sequence in enumerate(sequences):
+            for step, (_, same) in enumerate(sequence):
+                group = len(counts)
+                schedule[step][variable] = group
+                active[step][variable] = True
+                nodes.extend(same)
+                inverse.extend([group] * len(same))
+                counts.append(len(same))
+                representatives.append(same[0])
+                positions.append(step * width + variable)
+        index = lambda x: torch.tensor(x, device=h.device, dtype=torch.long)
+        nodes, inverse = index(nodes), index(inverse)
+        pooled = h.new_zeros(len(counts), h.shape[-1]).index_add(0, inverse, (h + types)[nodes])
+        pooled = pooled / h.new_tensor(counts)[:, None]
+        order = index(schedule)
+        enabled = torch.tensor(active, device=h.device, dtype=torch.bool)
+        tt = times[index(representatives)][order]
+        inputs = pooled[order]
+        state = h.new_zeros(width, h.shape[-1])
+        last = tt[0]
+        rate = F.softplus(self.rate)
+        history = []
+        for value, time, valid in zip(inputs.unbind(), tt.unbind(), enabled.unbind()):
+            gap = torch.where(valid, time - last, 0.)
+            updated = self.cell(value, state * torch.exp(-rate * gap[:, None]))
+            state = torch.where(valid[:, None], updated, state)
+            last = torch.where(valid, time, last)
+            history.append(state)
+        states = torch.stack(history).flatten(0, 1)[index(positions)]
+        return h.index_add(0, nodes, states[inverse])
 
 
 class DecayMessagePassing(nn.Module):
@@ -55,23 +88,32 @@ class DecayMessagePassing(nn.Module):
         a = self.norm(h + types)
         out = h.clone()
         exo = (roles == 0) | (roles == 2)
+        source_features, receiver_features = self.source(a), self.receiver(a)
+        rates = F.softplus(self.rate)
+        time_meta = times.detach().cpu().tolist()
         for role in (False, True):
             src = torch.where(exo == role)[0]
             dst = torch.where((exo == role) & ~static)[0]
             if not len(src):
                 continue
+            source_order = sorted(src.cpu().tolist(), key=time_meta.__getitem__)
+            source_times = [time_meta[i] for i in source_order]
+            src = torch.tensor(source_order, device=h.device)
             for nodes in dst.split(self.chunk_size):
-                def aggregate(source, receiver, st, dt, si, di, fixed):
+                degree = bisect_right(source_times, max(time_meta[i] for i in nodes.cpu().tolist()))
+                sources = src[:degree]
+                def aggregate(source, receiver, st, dt, si, di, fixed, rates):
                     gap = dt[:, None] - st[None, :]
                     relation = (di[:, None] != si[None, :]).long()
                     legal = gap >= 0
-                    decay = torch.exp(-F.softplus(self.rate[relation]) * gap.clamp_min(0)[..., None])
+                    decay = torch.exp(-rates[relation] * gap.clamp_min(0)[..., None])
                     decay = torch.where(fixed[None, :, None], 1., decay)
-                    content = F.silu(self.source(source)[None] + self.receiver(receiver)[:, None]
+                    content = F.silu(source[None] + receiver[:, None]
                                      + self.relation(relation))
                     messages = content * decay * legal[..., None]
                     return messages.sum(1) / legal.sum(1).clamp_min(1)[:, None]
-                args = (a[src], a[nodes], times[src], times[nodes], ids[src], ids[nodes], static[src])
+                args = (source_features[sources], receiver_features[nodes], times[sources], times[nodes],
+                        ids[sources], ids[nodes], static[sources], rates)
                 message = checkpoint(aggregate, *args, use_reentrant=False) if (
                     self.checkpoint_messages and self.training and torch.is_grad_enabled()) else aggregate(*args)
                 updated = self.update(message, h[nodes])
@@ -102,38 +144,55 @@ class NeuralRelationMatrix(nn.Module):
         self.matrix_head = nn.Sequential(nn.Linear(dim + 1, dim), nn.SiLU(), nn.Linear(dim, heads))
 
     def build(self, values, times, ids, roles, static, identity):
+        # Evaluate all variable pairs together in bounded observation blocks.
+        # Group X contributions after phi, retaining one prefix per (X,Y).
+        metadata = list(zip(ids.detach().cpu().tolist(), roles.cpu().tolist(),
+                            static.cpu().tolist(), times.detach().cpu().tolist()))
+        xs = sorted((i for i, (_, r, fixed, _) in enumerate(metadata) if r == 0 and not fixed),
+                    key=lambda i: metadata[i][3])
+        ys = sorted((i for i, (_, r, fixed, _) in enumerate(metadata) if r == 1 and not fixed),
+                    key=lambda i: metadata[i][3])
+        if not xs or not ys:
+            return {}
+        x_ids = sorted({metadata[i][0] for i in xs})
+        y_ids = sorted({metadata[i][0] for i in ys})
+        columns = {a: i for i, a in enumerate(x_ids)}
+        index = lambda x: torch.tensor(x, device=values.device, dtype=torch.long)
+        xcols = index([columns[metadata[i][0]] for i in xs])
+        xi, yi = index(xs), index(ys)
+        source_times = [metadata[i][3] for i in xs]
+        blocks, counts = [], []
+        for start in range(0, len(ys), self.chunk_size):
+            nodes = yi[start:start + self.chunk_size]
+            limit = max(1, bisect_right(source_times, metadata[ys[min(start+self.chunk_size, len(ys))-1]][3]))
+            sums = values.new_zeros(len(nodes), len(x_ids), identity.shape[-1])
+            numbers = torch.zeros(len(nodes), len(x_ids), device=values.device, dtype=torch.long)
+            for offset in range(0, limit, self.chunk_size):
+                sources = xi[offset:min(offset + self.chunk_size, limit)]
+                cols = xcols[offset:min(offset + self.chunk_size, limit)]
+                def features(x, y, tx, ty, ex, ey):
+                    gap = ty[:, None] - tx[None, :]
+                    shape = gap.shape
+                    pair = torch.cat((x[None, :, None].expand(*shape, 1),
+                        y[:, None, None].expand(*shape, 1), self.delta_time(gap.clamp_min(0)),
+                        ex[None].expand(*shape, -1), ey[:, None].expand(*shape, -1)), -1)
+                    return self.pair_encoder(pair) * (gap >= 0)[..., None]
+                args = (values[sources], values[nodes], times[sources], times[nodes],
+                        identity[ids[sources]], identity[ids[nodes]])
+                encoded = checkpoint(features, *args, use_reentrant=False) if (
+                    self.checkpoint_statistics and self.training and torch.is_grad_enabled()) else features(*args)
+                sums = sums.index_add(1, cols, encoded)
+                legal = (times[sources][None] <= times[nodes, None]).long()
+                numbers = numbers.index_add(1, cols, legal)
+            blocks.append(sums)
+            counts.append(numbers)
+        features, counts = torch.cat(blocks), torch.cat(counts)
         tables = {}
-        # Pair raw historical dynamic observations only. Pairing X<=Y means a Y
-        # prefix automatically excludes both later X and later Y observations.
-        xs = torch.where((roles == 0) & ~static)[0]
-        ys = torch.where((roles == 1) & ~static)[0]
-        for a in torch.unique(ids[xs]):
-            xi = xs[ids[xs] == a]
-            for b in torch.unique(ids[ys]):
-                yi = ys[ids[ys] == b]
-                yi = yi[times[yi].argsort(stable=True)]
-                blocks, counts = [], []
-                for nodes in yi.split(self.chunk_size):
-                    sums, numbers = [], []
-                    for sources in xi.split(self.chunk_size):
-                        def features(x, y, tx, ty, ex, ey):
-                            gap = ty[:, None] - tx[None, :]
-                            legal = gap >= 0
-                            shape = gap.shape
-                            pair = torch.cat((x[None, :, None].expand(*shape, 1),
-                                y[:, None, None].expand(*shape, 1),
-                                self.delta_time(gap.clamp_min(0)),
-                                ex.expand(*shape, -1), ey.expand(*shape, -1)), -1)
-                            encoded = self.pair_encoder(pair)
-                            return (encoded * legal[..., None]).sum(1)
-                        args = (values[sources], values[nodes], times[sources], times[nodes], identity[a], identity[b])
-                        sums.append(checkpoint(features, *args, use_reentrant=False) if (
-                            self.checkpoint_statistics and self.training and torch.is_grad_enabled()) else features(*args))
-                        numbers.append((times[sources][None] <= times[nodes, None]).sum(1))
-                    blocks.append(torch.stack(sums).sum(0))
-                    counts.append(torch.stack(numbers).sum(0))
-                tables[(int(a), int(b))] = PairFeatureTable(times[yi],
-                    torch.cat(blocks).cumsum(0), torch.cat(counts).cumsum(0))
+        for b in y_ids:
+            rows = index([i for i, node in enumerate(ys) if metadata[node][0] == b])
+            for col, a in enumerate(x_ids):
+                tables[(a, b)] = PairFeatureTable(times[yi[rows]],
+                    features[rows, col].cumsum(0), counts[rows, col].cumsum(0))
         return tables
 
     def evaluate(self, table, cutoffs):
@@ -158,21 +217,28 @@ class NeuralRelationMatrix(nn.Module):
         if not len(x_ids) or not len(y_ids):
             shape = (len(cutoffs), self.heads, len(y_ids), len(x_ids))
             return cutoffs.new_zeros(shape), torch.zeros(shape, dtype=torch.bool, device=cutoffs.device)
-        rows, supports = [], []
-        for b in y_ids:
-            columns, known = [], []
-            for a in x_ids:
-                table = tables.get((int(a), int(b)))
-                if table is None:
-                    score = cutoffs.new_zeros(self.heads, len(cutoffs))
-                    support = torch.zeros_like(score, dtype=torch.bool)
-                else:
-                    score, support = self.evaluate(table, cutoffs)
-                columns.append(score.T)
-                known.append(support.T)
-            rows.append(torch.stack(columns, -1))
-            supports.append(torch.stack(known, -1))
-        return torch.stack(rows, -2), torch.stack(supports, -2)
+        x_values, y_values = x_ids.detach().cpu().tolist(), y_ids.detach().cpu().tolist()
+        pairs = [(a, b) for b in y_values for a in x_values]
+        entries = [tables.get(pair) for pair in pairs]
+        empty = PairFeatureTable(cutoffs.new_full((1,), float('inf')),
+                                 cutoffs.new_zeros(1, self.matrix_head[0].in_features - 1),
+                                 torch.zeros(1, device=cutoffs.device, dtype=torch.long))
+        entries = [empty if entry is None else entry for entry in entries]
+        pad = torch.nn.utils.rnn.pad_sequence
+        tt = pad([entry.times for entry in entries], batch_first=True, padding_value=float('inf'))
+        prefix = pad([entry.prefix for entry in entries], batch_first=True)
+        counts = pad([entry.counts for entry in entries], batch_first=True)
+        degree = torch.searchsorted(tt.contiguous(), cutoffs[None].expand(len(pairs), -1).contiguous(), right=True)
+        rows = torch.arange(len(pairs), device=cutoffs.device)[:, None]
+        position = (degree - 1).clamp_min(0)
+        sums = torch.where((degree > 0)[..., None], prefix[rows, position], 0.)
+        count = torch.where(degree > 0, counts[rows, position], 0)
+        mean = sums / count.clamp_min(1)[..., None]
+        score = F.logsigmoid(self.matrix_head(torch.cat((mean, count.to(mean.dtype).log1p()[..., None]), -1)))
+        supported = (count > 0)[..., None].expand_as(score)
+        score = torch.where(supported, score, 0.)
+        shape = (len(y_ids), len(x_ids), len(cutoffs), self.heads)
+        return score.reshape(shape).permute(2, 3, 0, 1), supported.reshape(shape).permute(2, 3, 0, 1)
 
     def matrix(self, tables, cutoffs, x_ids, y_ids):
         """Return positive A and support mask, both [cutoffs, heads, Y, X]."""
@@ -201,11 +267,22 @@ class RoutedAttention(nn.Module):
         if not len(memory) or not len(query):
             return query
         q = self.split(self.q(self.norm(query + qtypes)))
-        k = self.split(self.k(self.norm(memory + mtypes)))
-        v = self.split(self.v(self.norm(memory + mtypes)))
+        normalized = self.norm(memory + mtypes)
+        k = self.split(self.k(normalized))
+        v = self.split(self.v(normalized))
         # Fixed zero K/V slot permits refusing all stale/irrelevant real sources.
         k = torch.cat((k, k.new_zeros(self.heads, 1, self.head_dim)), 1)
         v = torch.cat((v, v.new_zeros(self.heads, 1, self.head_dim)), 1)
+        dynamic = torch.where(~static)[0]
+        x_ids = torch.unique(mids[dynamic], sorted=True)
+        y_ids = torch.unique(qids, sorted=True)
+        # Compute each variable matrix once per unique prefix, before chunking.
+        prior_matrix = None
+        if estimator is not None and len(x_ids):
+            cutoffs, inverse = torch.unique(qt, sorted=True, return_inverse=True)
+            prior_matrix, _ = estimator.log_matrix(tables, cutoffs, x_ids, y_ids)
+            target_rows = torch.searchsorted(y_ids, qids)
+            source_columns = torch.searchsorted(x_ids, mids[dynamic])
         outputs = []
         for start in range(0, len(query), self.chunk_size):
             stop = min(start + self.chunk_size, len(query))
@@ -213,24 +290,18 @@ class RoutedAttention(nn.Module):
             gap = times[:, None] - mt[None]
             legal = gap >= 0
             bias = query.new_zeros(self.heads, len(times), len(mt))
-            if estimator is not None:
+            if prior_matrix is not None:
                 # Actual variable matrix, then node-to-variable lookup. A does not
                 # vary by source timestamp; delta enters its generator only.
-                x_ids = torch.unique(mids[~static], sorted=True)
-                y_ids = torch.unique(receivers, sorted=True)
-                if len(x_ids):
-                    log_a, _ = estimator.log_matrix(tables, times, x_ids, y_ids)
-                    row = torch.searchsorted(y_ids, receivers)
-                    selected = log_a[torch.arange(len(times), device=times.device), :, row, :]
-                    dynamic = torch.where(~static)[0]
-                    col = torch.searchsorted(x_ids, mids[dynamic])
-                    prior = selected[:, :, col].permute(1, 0, 2)
-                    bias = bias.index_copy(2, dynamic, prior)
+                selected = prior_matrix[inverse[start:stop], :, target_rows[start:stop], :]
+                prior = selected[:, :, source_columns].permute(1, 0, 2)
+                bias = bias.index_copy(2, dynamic, prior)
             bias = bias.masked_fill(~legal[None], -torch.inf)
             bias = torch.cat((bias, bias.new_zeros(self.heads, len(times), 1)), -1)
             qq = q[:, start:stop]
             if self.backend == 'sdpa':
-                message = F.scaled_dot_product_attention(qq, k, v, attn_mask=bias, dropout_p=0.)
+                message = F.scaled_dot_product_attention(qq[None], k[None], v[None],
+                                                       attn_mask=bias[None], dropout_p=0.)[0]
             else:
                 weights = (qq @ k.transpose(-1, -2) / math.sqrt(self.head_dim) + bias).softmax(-1)
                 message = weights @ v
@@ -279,6 +350,7 @@ class DecayMPGNN(nn.Module):
 
     def protocol(self):
         return dict(architecture='DecayMPGNN v2 neural relation matrix',
+            execution_version='batched_memory_blocked_relations_v1',
             node_encoding='Linear([value || fixed standard sin/cos(real time)]) + variable embedding',
             node_type='role and static/dynamic embeddings in memory, messages and Q/K/V',
             within='separate X and Y causal MPGNN; cross-variable edges enabled in BOTH',
