@@ -3,14 +3,14 @@
 
 ## 当前方案：CausalGraphMPGNN（无 GRU、无滞后关系）
 
-X/Y 两路分别采用加入真实时间衰减偏置的因果图注意力；随后仅用历史 X 向历史 Y 做
-定向 MPGNN 聚合，采用节点消息 MLP、全部历史 X 的均值和残差 MLP 更新；
-只有融合阶段取消历史时间方向限制，仍只更新历史 Y。未来查询先读 Y，再读
-截至目标时刻可见的历史/已知未来 X。默认最多50轮，早停保留；
-没有 GRU 或关系矩阵 A。
+本轮为无时间衰减消融：默认 `TIME_DECAY=0`，只去掉 attention 的时间衰减偏置，
+保留时间编码与因果时间掩码。设置 `TIME_DECAY=1` 可运行有衰减对照。
+X/Y 两路分别采用因果图注意力；随后仅用不晚于接收节点的历史 X 向历史 Y 做
+定向 MPGNN 聚合，采用节点消息 MLP、前缀均值和残差 MLP 更新。未来查询先读 Y，再读
+截至目标时刻可见的历史/已知未来 X。默认最多50轮，早停保留；没有 GRU 或关系矩阵 A。
 
 ```bash
-PROFILE_STEPS=5 BATCH_SIZE=32 bash scripts/run_causal_graph_mpgnn.sh activity --device cuda:2
+TIME_DECAY=0 PROFILE_STEPS=5 BATCH_SIZE=32 bash scripts/run_causal_graph_mpgnn.sh activity --device cuda:2
 ```
 
 数据和指标协议保持原设置，结果写入独立目录。详见 [结构、效率和主目录命令](docs/CAUSAL_GRAPH_MPGNN_zh.md)。

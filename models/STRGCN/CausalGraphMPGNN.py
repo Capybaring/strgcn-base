@@ -1,7 +1,7 @@
-"""Batched time-decay causal attention -> all-history directed X-to-Y MPNN.
+"""Causal attention (decay off by default) -> time-constrained X-to-Y MPNN.
 
 No recurrent cells or lag estimator. Historical Y never receives future X.
-Future queries read fused historical Y, then time-visible historical/known-future X.
+Future queries read fused historical Y, then time-visible known X.
 """
 import math
 import torch
@@ -73,10 +73,10 @@ class CausalGraphAttention(nn.Module):
         return torch.cat(outputs, 1)
 
 
-class DirectedHistoricalMPGNN(nn.Module):
+class DirectedPrefixMPGNN(nn.Module):
     """M(h_X)=MLP(LN(h_X+type)); mean legal messages; residual MLP update.
 
-    All historical X messages are reduced once and shared by every historical Y.
+    Sorted timestamp prefix sums implement exactly the directed edge reduction.
     No edge-by-channel tensor, attention normalization, lag gate or GRU.
     """
     def __init__(self, dim, dropout):
@@ -87,13 +87,17 @@ class DirectedHistoricalMPGNN(nn.Module):
         self.update = nn.Sequential(nn.Linear(2*dim, 2*dim), nn.SiLU(), nn.Linear(2*dim, dim))
         self.dropout = nn.Dropout(dropout)
 
-    def forward(self, y, x, yvalid, historical_x, ytypes, xtypes):
+    def forward(self, y, x, yt, xt, yvalid, historical_x, ytypes, xtypes):
         if not x.shape[1] or not y.shape[1]:
             return y
         messages = self.message(self.source_norm(x+xtypes))
         messages = torch.where(historical_x[..., None], messages, 0.)
-        n = historical_x.sum(1, keepdim=True)
-        mean = (messages.sum(1, keepdim=True)/n.clamp_min(1)[..., None]).expand(-1, y.shape[1], -1)
+        prefix = F.pad(messages.cumsum(1), (0, 0, 1, 0))
+        count = F.pad(historical_x.long().cumsum(1), (1, 0))
+        degree = torch.searchsorted(xt.contiguous(), yt.contiguous(), right=True)
+        rows = torch.arange(len(y), device=y.device)[:, None]
+        n = count[rows, degree]
+        mean = prefix[rows, degree]/n.clamp_min(1)[..., None]
         update = self.update(torch.cat((self.receiver_norm(y+ytypes), mean), -1))
         return torch.where((yvalid & (n > 0))[..., None], y+self.dropout(update), y)
 
@@ -103,7 +107,7 @@ class CausalGraphMPGNN(nn.Module):
                  dropout=.1, receiver_chunk_size=256, include_future_x=True,
                  static_var_indices=None, exogenous_var_indices=None, num_vars=None,
                  attention_backend='sdpa', checkpoint_messages=False,
-                 attention_score_budget=4194304, global_args=None):
+                 attention_score_budget=4194304, use_time_decay=False, global_args=None):
         super().__init__()
         g = global_args or {}
         num_vars = num_vars or g.get('num_of_vals')
@@ -121,6 +125,7 @@ class CausalGraphMPGNN(nn.Module):
             raise ValueError('Static variables must be valid exogenous variables')
         self.num_vars, self.hid_dim = num_vars, hid_dim
         self.include_future_x = include_future_x
+        self.use_time_decay = use_time_decay
         self.register_buffer('is_exo', torch.tensor([i in exo for i in range(num_vars)]))
         self.register_buffer('is_static', torch.tensor([i in fixed for i in range(num_vars)]))
         self.time = FixedSineTime(hid_dim)
@@ -130,24 +135,25 @@ class CausalGraphMPGNN(nn.Module):
         options = dict(dim=hid_dim, heads=num_heads, dropout=dropout, chunk_size=receiver_chunk_size,
                        score_budget=attention_score_budget, backend=attention_backend,
                        checkpoint_attention=checkpoint_messages)
-        self.layers = nn.ModuleList([CausalGraphAttention(**options, time_decay=True) for _ in range(n_layer)])
-        self.fusion = DirectedHistoricalMPGNN(hid_dim, dropout)
+        self.layers = nn.ModuleList([CausalGraphAttention(**options, time_decay=use_time_decay) for _ in range(n_layer)])
+        self.fusion = DirectedPrefixMPGNN(hid_dim, dropout)
         self.query_y = CausalGraphAttention(**options)
         self.query_x = CausalGraphAttention(**options)
         self.readout = nn.Sequential(nn.Linear(hid_dim, hid_dim), nn.SiLU(), nn.Linear(hid_dim, 1))
 
     def protocol(self):
-        return dict(architecture='CausalGraphMPGNN v1.3 causal attention and all-history X-to-Y fusion',
-            feature_operator='shared QKV causal attention separately within X and Y; per-head -softplus(rate)*real_delta',
-            fusion='ALL historical X -> every historical Y; no source/receiver timestamp cutoff; only Y updated',
-            fusion_implementation='one masked sum/count per sample; source-only MLP and residual MLP update; no pairwise hidden features',
-            decoder='future Y queries read fused history Y then time-visible historical/known-future X',
+        return dict(architecture='CausalGraphMPGNN v1.4 time-decay ablation with original prefix fusion and decoder',
+            feature_operator='shared QKV causal attention separately within X and Y; ' + (
+                'per-head -softplus(rate)*real_delta' if self.use_time_decay else 'no time-decay logit bias'),
+            fusion='historical X -> historical Y ONLY; source-only MLP messages, legal-edge mean, residual MLP update',
+            fusion_implementation='sorted timestamp prefix sums; no pairwise hidden features',
+            decoder='future Y queries read fused history Y then time-visible history/known-future X',
             include_future_x=self.include_future_x, static_var_indices=torch.where(self.is_static)[0].tolist(),
             static='earliest baseline; unchanged as receiver; no source age penalty',
             future_x_to_historical_y=False, lag_relation=False, gru=False, no_top_k=True,
-            feature_prefix_causal=True, prefix_causal=False, auxiliary_loss=False,
-            history_bidirectional=False, future_x_prefix_causal=True, direct_historical_x_query=True,
-            fusion_history_time_constraint=False, forecast_query_prefix_causal=True,
+            feature_prefix_causal=True, prefix_causal=True, auxiliary_loss=False,
+            time_decay=self.use_time_decay, time_encoding=True, history_bidirectional=False,
+            fusion_history_time_constraint=True, direct_historical_x_query=True,
             attention_layout='batched 4D QKV; null source; receiver chunks bounded by score budget',
             parameter_count=sum(p.numel() for p in self.parameters()))
 
@@ -209,16 +215,18 @@ class CausalGraphMPGNN(nn.Module):
         h0 = self.encoder(torch.cat((values[..., None], self.time(times)*(~static)[..., None]), -1))+self.variable(ids)
         h = h0.flatten(0, 1)[oi]
         tt = times.flatten()[oi]
+        # Infinity padding maintains sorted source arrays for prefix search.
+        sorted_times = torch.where(ov, tt, float('inf'))
         st = static.flatten()[oi] & ov
         ty = types.flatten(0, 1)[oi]
         for layer in self.layers:
             h = layer(h, h, tt, tt, ov, ov, ty, ty, st, st)
         hx, hy = h[0::2], h[1::2]
-        yt = tt[1::2]
+        xt, yt = sorted_times[0::2], tt[1::2]
         xv, yv = ov[0::2], ov[1::2]
         xtypes, ytypes = ty[0::2], ty[1::2]
         historical_x = xv & (roles.flatten()[oi[0::2]] == 0)
-        fused = self.fusion(hy, hx, yv, historical_x, ytypes, xtypes)
+        fused = self.fusion(hy, hx, yt, xt, yv, historical_x, ytypes, xtypes)
         query_times, query_ids = times.flatten()[qi], ids.flatten()[qi]
         query = self.time(query_times)+self.variable(query_ids)
         query_types = self.node_type(torch.ones_like(query_ids))

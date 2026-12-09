@@ -23,6 +23,8 @@ def main():
     parser.add_argument('--device', default='cpu')
     parser.add_argument('--input-mode', choices=['FullExo', 'HistExo', 'NoExo'], default='FullExo')
     parser.add_argument('--compare-exogenous', action='store_true')
+    parser.add_argument('--time-decay', action='store_true',
+                        help='Enable decay for the baseline; default is the no-time-decay ablation')
     parser.add_argument('--epochs', type=int, default=50)
     parser.add_argument('--batch-size', type=int)
     parser.add_argument('--seed', type=int, default=3407)
@@ -50,14 +52,14 @@ def main():
     modes = ['FullExo', 'NoExo'] if args.compare_exogenous else [args.input_mode]
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
-    manifest = dict(model='CausalGraphMPGNN', architecture_version='causal_graph_mpgnn_v1_3_all_history_fusion',
-        execution_version='batched_attention_all_history_mean_mpgnn_v1',
+    manifest = dict(model='CausalGraphMPGNN', architecture_version='causal_graph_mpgnn_v1_4_time_decay_ablation',
+        execution_version='batched_attention_prefix_mean_mpgnn_v1', time_decay=args.time_decay,
         arguments={k: str(v) if isinstance(v, Path) else v for k,v in vars(args).items()},
         commit=subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
         diagnostic=bool(args.small_model or args.max_samples_per_split or args.epochs < 50),
         run_order=[dict(input_mode=m, dataset=d) for m in modes for d in args.datasets],
         relation_estimator=None,
-        causal_protocol='within-role causal attention; ALL historical X->historical Y; fused Y query then time-visible historical/known-future X',
+        causal_protocol='within-role causal attention; time-constrained historical X->Y prefix fusion; historical/known-future X query',
         static_metadata='baseline IDs from dataset packet',
         loss='existing masked/variable-macro MSE, no auxiliary terms')
     (output/'manifest.json').write_text(json.dumps(manifest, indent=2))
@@ -78,7 +80,8 @@ def main():
             if args.max_samples_per_split:
                 data['data_processor_params']['max_samples_per_split' if records else 'max_windows_per_split'] = args.max_samples_per_split
             params = config['model_config']['model_params']
-            params.update(n_layer=args.layers, receiver_chunk_size=args.chunk_size, include_future_x=mode == 'FullExo')
+            params.update(n_layer=args.layers, receiver_chunk_size=args.chunk_size, include_future_x=mode == 'FullExo',
+                          use_time_decay=args.time_decay)
             params['checkpoint_messages'] = args.checkpoint and not args.no_checkpoint
             if args.small_model:
                 params.update(hid_dim=8, num_heads=2, dropout=0.)
