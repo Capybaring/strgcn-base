@@ -4,7 +4,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/query_fusion_device.sh"
 if [[ "${1:-}" == --help || "${1:-}" == -h ]]; then
   echo 'Usage: bash scripts/run_causal_graph_mpgnn.sh [records|activity|mimic|physionet|ushcn|processed-dataset] [--device cuda:2]'
   echo 'INPUT_MODE=FullExo|HistExo|NoExo|compare; DRY_RUN=1 only writes configurations.'
-  echo 'Within-role time-decay causal attention; historical X-to-Y prefix-mean MPGNN; future-only X query; default EPOCHS=50.'
+  echo 'Within-role time-decay causal attention; ALL historical X-to-Y mean MPGNN; historical/known-future X query; default EPOCHS=50.'
   echo 'PROFILE_STEPS=5 prints the first five batch timings; CHECKPOINT_MESSAGES=1 enables attention recomputation.'
   exit 0
 fi

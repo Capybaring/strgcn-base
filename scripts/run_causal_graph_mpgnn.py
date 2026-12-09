@@ -50,14 +50,14 @@ def main():
     modes = ['FullExo', 'NoExo'] if args.compare_exogenous else [args.input_mode]
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
-    manifest = dict(model='CausalGraphMPGNN', architecture_version='causal_graph_mpgnn_v1_2_causal_future_only_query',
-        execution_version='batched_attention_prefix_mean_mpgnn_v1',
+    manifest = dict(model='CausalGraphMPGNN', architecture_version='causal_graph_mpgnn_v1_3_all_history_fusion',
+        execution_version='batched_attention_all_history_mean_mpgnn_v1',
         arguments={k: str(v) if isinstance(v, Path) else v for k,v in vars(args).items()},
         commit=subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
         diagnostic=bool(args.small_model or args.max_samples_per_split or args.epochs < 50),
         run_order=[dict(input_mode=m, dataset=d) for m in modes for d in args.datasets],
         relation_estimator=None,
-        causal_protocol='within-role causal attention; historical X->historical Y prefix fusion; fused Y query then time-visible future X ONLY',
+        causal_protocol='within-role causal attention; ALL historical X->historical Y; fused Y query then time-visible historical/known-future X',
         static_metadata='baseline IDs from dataset packet',
         loss='existing masked/variable-macro MSE, no auxiliary terms')
     (output/'manifest.json').write_text(json.dumps(manifest, indent=2))

@@ -1,4 +1,4 @@
-"""Direction, no-label-leakage, dense-equivalent prefix reduction and CLI tests."""
+"""Causal features, all-history X-to-Y reduction, restored X queries and CLI."""
 import copy
 import json
 import os
@@ -10,7 +10,7 @@ import torch
 import yaml
 from torch import nn
 from models import CausalGraphMPGNN
-from models.STRGCN.CausalGraphMPGNN import CausalGraphAttention, DirectedPrefixMPGNN
+from models.STRGCN.CausalGraphMPGNN import CausalGraphAttention, DirectedHistoricalMPGNN
 from test_decay_mpgnn import batch
 from test_tpatch_records import make_data
 from test_exen_processed import archive
@@ -66,22 +66,21 @@ def test_time_decay_attention_matches_explicit_logits_and_ignores_future_sources
     torch.testing.assert_close(out[:,:3],actual[:,:3])
 
 
-def test_prefix_mpgnn_is_dense_directed_message_mean_and_gradient_equivalent():
+def test_all_history_mpgnn_is_dense_message_mean_and_gradient_equivalent():
     torch.manual_seed(8)
-    a=DirectedPrefixMPGNN(8,0.).double();b=copy.deepcopy(a)
+    a=DirectedHistoricalMPGNN(8,0.).double();b=copy.deepcopy(a)
     x=torch.randn(2,5,8,dtype=torch.float64,requires_grad=True)
     y=torch.randn(2,4,8,dtype=torch.float64,requires_grad=True)
     xx=x.detach().clone().requires_grad_();yy=y.detach().clone().requires_grad_()
-    xt=torch.tensor([[0.,.2,.2,.8,float('inf')],[.1,.4,.5,.9,float('inf')]],dtype=torch.float64)
-    yt=torch.tensor([[-.1,.2,.6,1.],[-.1,.2,.6,1.]],dtype=torch.float64)
-    hist=torch.tensor([[True,True,True,False,False],[True,True,False,False,False]])
-    valid=torch.ones(2,4,dtype=torch.bool); tx=torch.randn_like(x);ty=torch.randn_like(y)
-    actual=a(y,x,yt,xt,valid,hist,ty,tx)
-    legal=hist[:,None,:]&(xt[:,None,:]<=yt[:,:,None])
+    hist=torch.tensor([[True,True,True,False,False],[False,False,False,False,False]])
+    valid=torch.tensor([[True,True,False,True],[True,True,True,True]])
+    tx=torch.randn_like(x);ty=torch.randn_like(y)
+    actual=a(y,x,valid,hist,ty,tx)
+    legal=hist[:,None,:].expand(-1,y.shape[1],-1)
     messages=b.message(b.source_norm(xx+tx))
     mean=torch.einsum('bys,bsd->byd',legal.double(),messages)/legal.sum(-1).clamp_min(1)[...,None]
     expected=yy+b.update(torch.cat((b.receiver_norm(yy+ty),mean),-1))
-    expected=torch.where(legal.any(-1)[...,None],expected,yy)
+    expected=torch.where((valid & legal.any(-1))[...,None],expected,yy)
     torch.testing.assert_close(actual,expected,atol=1e-12,rtol=1e-10)
     actual.square().sum().backward();expected.square().sum().backward()
     torch.testing.assert_close(x.grad,xx.grad,atol=1e-10,rtol=1e-8)
@@ -126,7 +125,21 @@ def test_history_attention_restores_causal_time_direction(layers):
 
 
 @pytest.mark.parametrize('layers',[1,3])
-def test_future_only_query_preserves_prefix_and_sequential_y_query(layers):
+def test_late_history_x_reaches_early_y_only_through_fusion(layers):
+    m=model(n_layer=layers).eval();inputs=batch();encoded=[];fused=[]
+    handles=[m.layers[-1].register_forward_hook(lambda module,args,out:encoded.append(out)),
+             m.fusion.register_forward_hook(lambda module,args,out:fused.append(out))]
+    m(**inputs)
+    altered={k:v.clone() for k,v in inputs.items()};altered['batch_value'][0,8]+=3. # X at .8, after all historical Y.
+    m(**altered)
+    torch.testing.assert_close(encoded[0][0,0],encoded[1][0,0]) # Feature attention still cannot read forward in time.
+    torch.testing.assert_close(encoded[0][1],encoded[1][1]) # Y encoder never reads X.
+    assert not torch.allclose(fused[0][:,0],fused[1][:,0]) # Earliest Y(.1) now receives X(.8) directly in MPGNN.
+    for handle in handles:handle.remove()
+
+
+@pytest.mark.parametrize('layers',[1,3])
+def test_history_future_query_preserves_future_prefix_and_sequential_y_query(layers):
     m=model(n_layer=layers).eval();inputs=batch()
     extra=dict(batch_value=[4.,0.],batch_timestamp=[1.05,1.02],batch_var_idx=[0,1],
         batch_node_type=[2,3],batch_pred_mask=[0,1],batch_pad_mask=[1,1])
@@ -138,8 +151,9 @@ def test_future_only_query_preserves_prefix_and_sequential_y_query(layers):
     before=m(**inputs)
     torch.testing.assert_close(memories[0][0],y_queries[0]) # X query starts from the fused Y query.
     visible=memories[0][5]
-    assert visible.sum()==2
-    assert (memories[0][3][visible]>=1.).all() # Historical X is excluded from direct query K/V.
+    assert visible.sum()==7
+    assert (memories[0][3][visible]<.9).any() # Historical X is restored to direct query K/V.
+    assert (memories[0][3][visible]>=1.).any()
     altered={k:v.clone() for k,v in inputs.items()};altered['batch_value'][0,13]+=5.
     after=m(**altered)
     torch.testing.assert_close(fused[0],fused[1])
@@ -150,19 +164,20 @@ def test_future_only_query_preserves_prefix_and_sequential_y_query(layers):
     for handle in handles:handle.remove()
 
 
-@pytest.mark.parametrize('no_future',['disabled','absent','after_query'])
-def test_query_without_time_visible_future_x_preserves_y_query(no_future):
+@pytest.mark.parametrize('no_future',['disabled','absent','no_exogenous'])
+def test_history_x_query_remains_active_without_future_x(no_future):
     m=model(include_future_x=no_future!='disabled').eval();inputs=batch();captured=[]
     if no_future=='absent':inputs['batch_pad_mask'][0,10]=0
+    if no_future=='no_exogenous':inputs['batch_pad_mask'][0,[0,2,4,6,8,10]]=0
     handle=m.query_x.register_forward_hook(lambda module,args,out:captured.append((args,out)))
     assert torch.isfinite(m(**inputs)).all()
     args,out=captured[0]
-    if no_future=='after_query':
-        assert args[5].sum()==1
-        torch.testing.assert_close(out[:,0],args[0][:,0]) # First Y query precedes the first future X.
-    else:
+    if no_future=='no_exogenous':
         assert not args[5].any()
         torch.testing.assert_close(out,args[0])
+    else:
+        assert args[5].sum()==5
+        assert not torch.allclose(out,args[0]) # Historical X still supplies a direct query path in HistExo.
     handle.remove()
 
 
@@ -201,7 +216,7 @@ def test_new_cli_train_validation_test_and_protocol(tmp_path,dataset):
     protocol=metrics['protocol']['graph_operator']
     assert not protocol['gru'] and not protocol['lag_relation'] and not protocol['future_x_to_historical_y']
     assert protocol['feature_prefix_causal'] and not protocol['history_bidirectional']
-    assert not protocol['direct_historical_x_query']
+    assert protocol['direct_historical_x_query'] and not protocol['fusion_history_time_constraint']
     assert protocol['static_var_indices']==([0,1,2,3] if dataset=='physionet' else [])
     assert 'BATCH_TIMING' in result.stdout
     assert (out/'FullExo'/dataset/'results/test_y_mask.npy').exists()
