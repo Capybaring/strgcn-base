@@ -1,0 +1,37 @@
+{
+  "scope": "Synthetic CPU single-thread, B32, D32/H4, 336 observed nodes + 48 queries per sample; one warmup then 3 forward+MSE+backward runs; excludes optimizer/data/evaluation. Different information flow, not accuracy parity or GPU/real-dataset performance.",
+  "torch": "2.15.0",
+  "device": "cpu",
+  "before_architecture": "e721c71 CausalGraphMPGNN v1",
+  "after_architecture": "CausalGraphMPGNN v2 bidirectional histories / causal future-only X",
+  "before": {
+    "median_ms": 101.48808400845155,
+    "trials_ms": [
+      97.0918749953853,
+      101.48808400845155,
+      106.72241701104213
+    ],
+    "parameter_count": 36709,
+    "settings": {
+      "receiver_chunk_size": 256,
+      "checkpoint_messages": false
+    },
+    "peak_cuda_allocated_bytes": null
+  },
+  "after": {
+    "median_ms": 75.6953340023756,
+    "trials_ms": [
+      75.6953340023756,
+      74.31920900125988,
+      86.3970420032274
+    ],
+    "parameter_count": 36709,
+    "settings": {
+      "receiver_chunk_size": 256,
+      "checkpoint_messages": false
+    },
+    "peak_cuda_allocated_bytes": null
+  },
+  "speedup": 1.3407442525488622,
+  "reduced_step_time_percent": 25.414560002855136
+}

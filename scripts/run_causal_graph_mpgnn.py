@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run batched time-decay causal graph attention and directed X-to-Y MPGNN."""
+"""Run bidirectional histories, directed historical MPGNN and causal future X."""
 import argparse
 import csv
 import json
@@ -23,7 +23,7 @@ def main():
     parser.add_argument('--device', default='cpu')
     parser.add_argument('--input-mode', choices=['FullExo', 'HistExo', 'NoExo'], default='FullExo')
     parser.add_argument('--compare-exogenous', action='store_true')
-    parser.add_argument('--epochs', type=int, default=30)
+    parser.add_argument('--epochs', type=int, default=50)
     parser.add_argument('--batch-size', type=int)
     parser.add_argument('--seed', type=int, default=3407)
     parser.add_argument('--layers', type=int, default=1)
@@ -50,14 +50,14 @@ def main():
     modes = ['FullExo', 'NoExo'] if args.compare_exogenous else [args.input_mode]
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
-    manifest = dict(model='CausalGraphMPGNN', architecture_version='causal_graph_mpgnn_v1_no_gru_no_lag',
-        execution_version='batched_attention_prefix_mean_mpgnn_v1',
+    manifest = dict(model='CausalGraphMPGNN', architecture_version='causal_graph_mpgnn_v2_bidirectional_history',
+        execution_version='batched_history_future_attention_masked_mean_mpgnn_v2',
         arguments={k: str(v) if isinstance(v, Path) else v for k,v in vars(args).items()},
         commit=subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
-        diagnostic=bool(args.small_model or args.max_samples_per_split or args.epochs < 30),
+        diagnostic=bool(args.small_model or args.max_samples_per_split or args.epochs < 50),
         run_order=[dict(input_mode=m, dataset=d) for m in modes for d in args.datasets],
         relation_estimator=None,
-        causal_protocol='within-role causal attention; historical X->historical Y only; time-visible future X at query',
+        causal_protocol='bidirectional historical X/Y separately; all historical X->historical Y; causal future X encoding; future-only X query',
         static_metadata='baseline IDs from dataset packet',
         loss='existing masked/variable-macro MSE, no auxiliary terms')
     (output/'manifest.json').write_text(json.dumps(manifest, indent=2))

@@ -58,7 +58,7 @@ train_config:
     gamma: 0.5
   trainer_name: ExEnDAGForecastTrainer
   trainer_params:
-    max_epoch_num: 30
+    max_epoch_num: 50
     enable_early_stop: true
     early_stop_patience: 5
     eval_metric_key: mse_norm
