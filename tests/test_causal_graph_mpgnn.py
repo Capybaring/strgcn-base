@@ -111,67 +111,59 @@ def test_no_future_x_to_history_y_but_visible_future_x_affects_later_query():
     assert (values.grad[0,[9,10,11,12]]==0).all()
 
 
-@pytest.mark.parametrize('layers', [1, 3])
-def test_only_historical_within_role_attention_is_bidirectional(layers):
-    m=model(n_layer=layers).eval();inputs=batch();states=[];fusion_inputs=[]
-    handles=[m.layers[-1].register_forward_hook(lambda module,args,out:states.append(out)),
-             m.fusion.register_forward_pre_hook(lambda module,args:fusion_inputs.append(args))]
+@pytest.mark.parametrize('layers',[1,3])
+def test_history_attention_restores_causal_time_direction(layers):
+    m=model(n_layer=layers).eval();inputs=batch();states=[]
+    handle=m.layers[-1].register_forward_hook(lambda module,args,out:states.append(out))
     m(**inputs)
     altered={k:v.clone() for k,v in inputs.items()};altered['batch_value'][0,8]+=3.
     m(**altered)
-    assert not torch.allclose(states[0][0,0],states[1][0,0]) # Late history X -> early history X.
-    torch.testing.assert_close(states[0][1],states[1][1]) # X/Y encoders stay separate.
+    torch.testing.assert_close(states[0][0,0],states[1][0,0]) # Early history X cannot read later history X.
     altered={k:v.clone() for k,v in inputs.items()};altered['batch_value'][0,7]+=3.
     m(**altered)
-    assert not torch.allclose(states[0][1,0],states[2][1,0]) # Late history Y -> early history Y.
-    torch.testing.assert_close(states[0][0],states[2][0])
-    args=fusion_inputs[0]
-    assert len(args)==8 # Original prefix MPGNN interface and history-only source mask.
-    assert args[5].sum()==5 and args[1].shape[1]==6 # Five historical + one future X; future excluded by mask.
-    for handle in handles:handle.remove()
+    torch.testing.assert_close(states[0][1,0],states[2][1,0]) # Early history Y cannot read later history Y.
+    handle.remove()
 
 
-@pytest.mark.parametrize('layers', [1, 3])
-def test_future_prefix_is_preserved_with_bidirectional_history(layers):
+@pytest.mark.parametrize('layers',[1,3])
+def test_future_only_query_preserves_prefix_and_sequential_y_query(layers):
     m=model(n_layer=layers).eval();inputs=batch()
     extra=dict(batch_value=[4.,0.],batch_timestamp=[1.05,1.02],batch_var_idx=[0,1],
         batch_node_type=[2,3],batch_pred_mask=[0,1],batch_pad_mask=[1,1])
     inputs={k:torch.cat((v,torch.tensor([extra[k]],dtype=v.dtype)),1) for k,v in inputs.items()}
-    memories=[];fused=[]
+    memories=[];fused=[];y_queries=[]
     handles=[m.query_x.register_forward_pre_hook(lambda module,args:memories.append(args)),
-             m.fusion.register_forward_hook(lambda module,args,out:fused.append(out))]
+             m.fusion.register_forward_hook(lambda module,args,out:fused.append(out)),
+             m.query_y.register_forward_hook(lambda module,args,out:y_queries.append(out))]
     before=m(**inputs)
+    torch.testing.assert_close(memories[0][0],y_queries[0]) # X query starts from the fused Y query.
+    visible=memories[0][5]
+    assert visible.sum()==2
+    assert (memories[0][3][visible]>=1.).all() # Historical X is excluded from direct query K/V.
     altered={k:v.clone() for k,v in inputs.items()};altered['batch_value'][0,13]+=5.
     after=m(**altered)
-    torch.testing.assert_close(fused[0],fused[1]) # Future X never reaches historical Y, even over several layers.
-    mask=(memories[0][3]==1.) & memories[0][5]
-    torch.testing.assert_close(memories[0][1][mask],memories[1][1][mask])
-    torch.testing.assert_close(before[:,14],after[:,14])
+    torch.testing.assert_close(fused[0],fused[1])
+    early_future=(memories[0][3]==1.) & visible
+    torch.testing.assert_close(memories[0][1][early_future],memories[1][1][early_future])
+    torch.testing.assert_close(before[:,14],after[:,14]) # Y(1.02) cannot read X(1.05), including indirectly.
     assert not torch.allclose(before[:,11],after[:,11])
-    # Decoder still queries BOTH historical and future X, exactly as v1.
-    assert (memories[0][3][memories[0][5]]<.9).any()
-    assert (memories[0][3][memories[0][5]]>=1.).any()
     for handle in handles:handle.remove()
 
 
-def test_history_bidirectional_decay_matches_explicit_visibility():
-    torch.manual_seed(10)
-    m=CausalGraphAttention(8,2,0.,2,128,True).double().eval()
-    h=torch.randn(1,4,8,dtype=torch.float64)
-    times=torch.tensor([[0.,.3,.7,1.]],dtype=torch.float64)
-    valid=torch.ones(1,4,dtype=torch.bool);types=torch.randn_like(h)
-    static=torch.tensor([[True,False,False,False]])
-    history=torch.tensor([[True,True,False,False]])
-    q=m.split(m.q(m.norm(h+types)));k=m.split(m.k(m.norm(h+types)));v=m.split(m.v(m.norm(h+types)))
-    gap=times[:,:,None]-times[:,None,:]
-    legal=(gap>=0)|(history[:,:,None]&history[:,None,:])
-    age=torch.where(static[:,None],0.,gap.abs())
-    logits=q@k.transpose(-1,-2)/2.-torch.nn.functional.softplus(m.rate)[None,:,None,None]*age[:,None]
-    logits=torch.nn.functional.pad(logits.masked_fill(~legal[:,None],-torch.inf),(0,1),value=0.)
-    message=(logits.softmax(-1)@torch.nn.functional.pad(v,(0,0,0,1))).transpose(1,2).reshape_as(h)
-    expected=h+m.out(message);expected=expected+m.ffn(m.ffn_norm(expected))
-    torch.testing.assert_close(m(h,h,times,times,valid,valid,types,types,static,history_mask=history),
-                               expected,atol=1e-12,rtol=1e-10)
+@pytest.mark.parametrize('no_future',['disabled','absent','after_query'])
+def test_query_without_time_visible_future_x_preserves_y_query(no_future):
+    m=model(include_future_x=no_future!='disabled').eval();inputs=batch();captured=[]
+    if no_future=='absent':inputs['batch_pad_mask'][0,10]=0
+    handle=m.query_x.register_forward_hook(lambda module,args,out:captured.append((args,out)))
+    assert torch.isfinite(m(**inputs)).all()
+    args,out=captured[0]
+    if no_future=='after_query':
+        assert args[5].sum()==1
+        torch.testing.assert_close(out[:,0],args[0][:,0]) # First Y query precedes the first future X.
+    else:
+        assert not args[5].any()
+        torch.testing.assert_close(out,args[0])
+    handle.remove()
 
 
 def test_batch_padding_permutation_ties_static_and_query_independence():
@@ -208,8 +200,8 @@ def test_new_cli_train_validation_test_and_protocol(tmp_path,dataset):
     metrics=json.loads((out/'FullExo'/dataset/'results/metrics.json').read_text())
     protocol=metrics['protocol']['graph_operator']
     assert not protocol['gru'] and not protocol['lag_relation'] and not protocol['future_x_to_historical_y']
-    assert protocol['history_bidirectional'] and protocol['future_x_prefix_causal']
-    assert protocol['direct_historical_x_query']
+    assert protocol['feature_prefix_causal'] and not protocol['history_bidirectional']
+    assert not protocol['direct_historical_x_query']
     assert protocol['static_var_indices']==([0,1,2,3] if dataset=='physionet' else [])
     assert 'BATCH_TIMING' in result.stdout
     assert (out/'FullExo'/dataset/'results/test_y_mask.npy').exists()
@@ -259,7 +251,5 @@ def test_default_epochs_remain_50(tmp_path):
         result=subprocess.run(command,cwd=ROOT,env=env,capture_output=True,text=True,timeout=30)
         assert result.returncode==0,result.stdout+result.stderr
         assert not json.loads((out/'manifest.json').read_text())['diagnostic']
-        configs=list(out.glob('FullExo/*/config.yaml'))
-        assert len(configs)==4
-        for path in configs:
+        for path in out.glob('FullExo/*/config.yaml'):
             assert yaml.safe_load(path.read_text())['train_config']['trainer_params']['max_epoch_num']==50

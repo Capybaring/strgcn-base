@@ -6,10 +6,9 @@
 ## 结构和方向
 
 1. 共享节点编码：`Linear([value || fixed sin/cos(time)]) + variable embedding`。
-2. 特征提取：X、Y 分开执行图注意力，两路共享编码器参数；X 仍包含历史与声明已知的未来 X，
-   Y 只包含历史 Y。仅历史 X 内部和历史 Y 内部允许双向交互；历史 X 不能读取未来 X，
-   未来 X 仍只读取不晚于自身时刻的 X。每头 logit 为
-   `QK^T/sqrt(d_head) - softplus(rate)*abs(receiver_time-source_time)`，再加上述可见性掩码。
+2. 特征提取：X、Y 分开执行因果图注意力，两路共享编码器参数；X 包含历史与声明已知的未来 X，
+   Y 只包含历史 Y。每个注意力头有正衰减率 `softplus(rate)`，logit 为
+   `QK^T/sqrt(d_head) - softplus(rate)*max(receiver_time-source_time,0)`，再屏蔽未来来源。
    没有 GRU/LSTM，没有状态递推；没有 DCF、滞后矩阵 A 或 log A。
 3. 融合：仅**历史 X→历史 Y**。`message_j = MLP(LN(H_X_j + type_j))`，
    `mean_i = sum(message_j for historical X_j with t_j<=t_i) / legal_source_count`，
@@ -17,7 +16,9 @@
    空邻域保持 Y 不变，X 在融合中始终不更新。这里的消息函数是来源端 MLP，
    接收端条件放在 update MLP；不采用逐边非线性拼接 MLP，以避免边×隐藏维度的计算。
 4. 未来 Y 查询只由目标时间和变量身份初始化，先读取融合后的历史 Y，再读取时间不晚于查询的
-   历史 X 和已知未来 X。两次查询均为独立参数的标准因果交叉注意力，不额外加时间衰减。
+   已知未来 X，不直接查询历史 X。两次查询均为独立参数的标准因果交叉注意力，
+   不额外加时间衰减。未来 X 的特征仍由原 X 分支编码，能够读取不晚于自身的历史/未来 X；
+   历史 X 继续通过 MPGNN 和未来 X 的编码参与预测。若无可见未来 X，第二次查询保持输入不变。
 5. 标量 MLP 输出未来 Y。保留原 MSE、变量宏平均、数据划分和 FullExo/HistExo/NoExo 协议。
 
 未来 X 不进入历史 Y，未来 Y 真值从不进入输入；不同未来查询不互相作为消息来源。
@@ -65,7 +66,7 @@ python scripts/benchmark_causal_graph_mpgnn.py --device cuda:2 --batch-size 32 \
   --output /tmp/causal_graph_mpgnn_cuda_b32.json
 ```
 
-以下是 e721c71 原版的历史基准，不代表本次双向历史消融的性能。PyTorch 2.15.0、CPU 单线程，
+以下是 e721c71 原版的历史基准，不代表当前未来X查询消融的性能。PyTorch 2.15.0、CPU 单线程，
 相同合成输入（每样本336个观测+48个查询）、D32/H4、
 训练模式、一次预热后三次 forward+masked-MSE+backward 中位数：
 
