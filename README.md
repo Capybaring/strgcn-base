@@ -3,10 +3,10 @@
 
 ## 当前方案：CausalGraphMPGNN（无 GRU、无滞后关系）
 
-v2：历史 X/Y 分别采用带时间距离衰减的双向图注意力；未来 X 共享编码参数，只读取
-历史 X 和不晚于自身时刻的未来 X。MPGNN 将全部历史 X 的消息均值聚合到历史 Y。
-未来查询先读融合后的历史 Y，再只读截至目标时刻的未来 X，不直接查询历史 X。
-默认最多50 epochs，保留早停；没有 GRU 或关系矩阵 A。
+X/Y 两路分别采用加入真实时间衰减偏置的图注意力，仅历史 X 内部和历史 Y 内部允许双向交互，
+未来 X 保留原时间约束。随后仅用历史 X 向历史 Y 做
+定向 MPGNN 聚合，采用节点消息 MLP、前缀均值和残差 MLP 更新。未来查询先读 Y，再读
+截至目标时刻可见的历史/已知未来 X。默认最多50轮，早停保留；没有 GRU 或关系矩阵 A。
 
 ```bash
 PROFILE_STEPS=5 BATCH_SIZE=32 bash scripts/run_causal_graph_mpgnn.sh activity --device cuda:2
