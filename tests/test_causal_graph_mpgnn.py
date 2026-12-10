@@ -1,4 +1,4 @@
-"""No-decay ablation, causal masks, time-constrained prefix fusion and CLI."""
+"""Decay in MPGNN only: stable weighted prefix, causal features and CLI."""
 import copy
 import json
 import os
@@ -39,8 +39,9 @@ def test_batched_attention_reference_chunking_and_gradients(checkpoint,time_deca
         if p.grad is not None:
             assert torch.isfinite(p.grad).all(),name
             torch.testing.assert_close(p.grad,q.grad,atol=2e-5,rtol=2e-3,msg=name)
-    if time_decay: assert a.layers[0].rate.grad.abs().sum()>0
-    else: assert all(layer.rate is None for layer in a.layers)
+    assert all(layer.rate is None for layer in a.layers)
+    if time_decay: assert a.fusion.rate.grad.abs()>0
+    else: assert a.fusion.rate is None
     assert not any(isinstance(m,(nn.GRU,nn.GRUCell,nn.LSTM,nn.LSTMCell)) for m in a.modules())
     assert not hasattr(a,'relation') and not hasattr(a,'memory')
 
@@ -90,9 +91,9 @@ def test_no_decay_removes_gap_bias_but_preserves_causal_mask():
 
 
 def test_decay_toggle_keeps_common_initial_parameters_identical():
-    off=model();on=model(use_time_decay=True)
+    off=model(use_time_decay=False);on=model()
     off_state,on_state=off.state_dict(),on.state_dict()
-    assert set(on_state)-set(off_state)=={'layers.0.rate'}
+    assert set(on_state)-set(off_state)=={'fusion.rate'}
     for key,value in off_state.items():torch.testing.assert_close(value,on_state[key],rtol=0,atol=0)
     assert not off.protocol()['time_decay'] and on.protocol()['time_decay']
 
@@ -120,6 +121,52 @@ def test_prefix_mpgnn_is_dense_directed_message_mean_and_gradient_equivalent():
     torch.testing.assert_close(y.grad,yy.grad,atol=1e-10,rtol=1e-8)
     for p,q in zip(a.parameters(),b.parameters()):
         torch.testing.assert_close(p.grad,q.grad,atol=1e-10,rtol=1e-8)
+
+
+@pytest.mark.parametrize('extreme',[False,True])
+def test_decayed_prefix_matches_dense_weighted_messages_and_gradients(extreme):
+    torch.manual_seed(8)
+    a=DirectedPrefixMPGNN(8,0.,time_decay=True).double();b=copy.deepcopy(a)
+    x=torch.randn(2,5,8,dtype=torch.float64,requires_grad=True)
+    y=torch.randn(2,4,8,dtype=torch.float64,requires_grad=True)
+    xx=x.detach().clone().requires_grad_();yy=y.detach().clone().requires_grad_()
+    xt=torch.tensor([[0.,.2,.2,.8,float('inf')],[.1,.4,.5,.9,float('inf')]],dtype=torch.float64)
+    yt=torch.tensor([[-.1,.2,.6,1.],[-.1,.2,.6,1.]],dtype=torch.float64)
+    if extreme:xt=xt*1e6;yt=yt*1e6
+    hist=torch.tensor([[True,True,True,False,False],[False,False,False,False,False]])
+    fixed=torch.tensor([[True,False,False,False,False],[False,False,False,False,False]])
+    valid=torch.tensor([[True,True,False,True],[True,True,True,True]])
+    tx=torch.randn_like(x);ty=torch.randn_like(y)
+    actual=a(y,x,yt,xt,valid,hist,ty,tx,source_static=fixed)
+    legal=hist[:,None,:]&(xt[:,None,:]<=yt[:,:,None])
+    age=torch.where(fixed[:,None,:],0.,(yt[:,:,None]-xt[:,None,:]).clamp_min(0))
+    weight=torch.exp(-torch.nn.functional.softplus(b.rate)*age)*legal
+    messages=b.message(b.source_norm(xx+tx))
+    mean=torch.einsum('bys,bsd->byd',weight,messages)/legal.sum(-1).clamp_min(1)[...,None]
+    expected=yy+b.update(torch.cat((b.receiver_norm(yy+ty),mean),-1))
+    expected=torch.where((valid & legal.any(-1))[...,None],expected,yy)
+    torch.testing.assert_close(actual,expected,atol=1e-12,rtol=1e-10)
+    actual.square().sum().backward();expected.square().sum().backward()
+    torch.testing.assert_close(x.grad,xx.grad,atol=1e-10,rtol=1e-8)
+    torch.testing.assert_close(y.grad,yy.grad,atol=1e-10,rtol=1e-8)
+    for p,q in zip(a.parameters(),b.parameters()):
+        assert p.grad is not None and torch.isfinite(p.grad).all()
+        torch.testing.assert_close(p.grad,q.grad,atol=1e-10,rtol=1e-8)
+
+
+def test_single_message_really_decays_and_static_message_does_not():
+    torch.manual_seed(8)
+    m=DirectedPrefixMPGNN(8,0.,time_decay=True).double()
+    x=torch.randn(1,1,8,dtype=torch.float64);y=torch.randn(1,2,8,dtype=torch.float64)
+    xt=torch.tensor([[0.]],dtype=torch.float64);yt=torch.tensor([[0.,1.]],dtype=torch.float64)
+    xv=torch.ones(1,1,dtype=torch.bool);yv=torch.ones(1,2,dtype=torch.bool)
+    tx=torch.randn_like(x);ty=torch.randn_like(y);aggregates=[]
+    handle=m.update.register_forward_pre_hook(lambda module,args:aggregates.append(args[0][...,8:]))
+    m(y,x,yt,xt,yv,xv,ty,tx)
+    torch.testing.assert_close(aggregates[0][:,1],aggregates[0][:,0]*.5) # softplus(0)=log(2).
+    m(y,x,yt,xt,yv,xv,ty,tx,source_static=xv)
+    torch.testing.assert_close(aggregates[1][:,1],aggregates[1][:,0])
+    handle.remove()
 
 
 def test_no_future_x_to_history_y_but_visible_future_x_affects_later_query():
@@ -250,7 +297,8 @@ def test_new_cli_train_validation_test_and_protocol(tmp_path,dataset):
     assert not protocol['gru'] and not protocol['lag_relation'] and not protocol['future_x_to_historical_y']
     assert protocol['feature_prefix_causal'] and not protocol['history_bidirectional']
     assert protocol['direct_historical_x_query'] and protocol['fusion_history_time_constraint']
-    assert not protocol['time_decay'] and protocol['time_encoding']
+    assert protocol['time_decay'] and protocol['time_encoding']
+    assert protocol['time_decay_location']=='mpgnn' and not protocol['attention_time_decay']
     assert protocol['static_var_indices']==([0,1,2,3] if dataset=='physionet' else [])
     assert 'BATCH_TIMING' in result.stdout
     assert (out/'FullExo'/dataset/'results/test_y_mask.npy').exists()
@@ -299,7 +347,9 @@ def test_default_epochs_remain_50(tmp_path):
             env.update(PYTHON=sys.executable,RUN_DIR=str(out),DRY_RUN='1')
         result=subprocess.run(command,cwd=ROOT,env=env,capture_output=True,text=True,timeout=30)
         assert result.returncode==0,result.stdout+result.stderr
-        assert not json.loads((out/'manifest.json').read_text())['diagnostic']
+        manifest=json.loads((out/'manifest.json').read_text())
+        assert not manifest['diagnostic'] and manifest['time_decay']
+        assert manifest['time_decay_location']=='mpgnn'
         for path in out.glob('FullExo/*/config.yaml'):
             assert yaml.safe_load(path.read_text())['train_config']['trainer_params']['max_epoch_num']==50
 
@@ -313,6 +363,7 @@ def test_time_decay_flag_is_saved_in_manifest_and_effective_config(tmp_path,deca
         cwd=ROOT,env=env,capture_output=True,text=True,timeout=30)
     assert result.returncode==0,result.stdout+result.stderr
     assert json.loads((out/'manifest.json').read_text())['time_decay']==decay
+    assert json.loads((out/'manifest.json').read_text())['time_decay_location']==('mpgnn' if decay else 'none')
     c=yaml.safe_load((out/'FullExo/ushcn/config.yaml').read_text())
     assert c['model_config']['model_params']['use_time_decay']==decay
     assert c['train_config']['trainer_params']['max_epoch_num']==50

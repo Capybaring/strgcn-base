@@ -1,0 +1,33 @@
+{
+  "torch": "2.15.0",
+  "device": "cpu",
+  "threads": 1,
+  "batch_size": 32,
+  "observed_nodes_per_sample": 336,
+  "query_nodes_per_sample": 48,
+  "scope": "Synthetic forward + masked MSE + backward; one warmup, five timed runs; excludes data, optimizer and evaluation; no GPU or real-data accuracy evidence",
+  "timings": {
+    "no_decay": {
+      "median_ms": 152.92470900749322,
+      "trials_ms": [
+        147.02599999145605,
+        152.92470900749322,
+        149.3960829975549,
+        172.71425000217278,
+        167.7844170044409
+      ],
+      "parameters": 36705
+    },
+    "mpgnn_decay": {
+      "median_ms": 147.01804200012702,
+      "trials_ms": [
+        142.08758300810587,
+        139.3839999946067,
+        147.01804200012702,
+        147.32079100213014,
+        153.8087499939138
+      ],
+      "parameters": 36706
+    }
+  }
+}

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run batched time-decay causal graph attention and directed X-to-Y MPGNN."""
+"""Run content-only causal graph attention and time-decayed X-to-Y MPGNN."""
 import argparse
 import csv
 import json
@@ -23,8 +23,8 @@ def main():
     parser.add_argument('--device', default='cpu')
     parser.add_argument('--input-mode', choices=['FullExo', 'HistExo', 'NoExo'], default='FullExo')
     parser.add_argument('--compare-exogenous', action='store_true')
-    parser.add_argument('--time-decay', action='store_true',
-                        help='Enable decay for the baseline; default is the no-time-decay ablation')
+    parser.add_argument('--time-decay', action=argparse.BooleanOptionalAction, default=True,
+                        help='Decay MPGNN messages only (default on); --no-time-decay disables it')
     parser.add_argument('--epochs', type=int, default=50)
     parser.add_argument('--batch-size', type=int)
     parser.add_argument('--seed', type=int, default=3407)
@@ -52,8 +52,9 @@ def main():
     modes = ['FullExo', 'NoExo'] if args.compare_exogenous else [args.input_mode]
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
-    manifest = dict(model='CausalGraphMPGNN', architecture_version='causal_graph_mpgnn_v1_4_time_decay_ablation',
-        execution_version='batched_attention_prefix_mean_mpgnn_v1', time_decay=args.time_decay,
+    manifest = dict(model='CausalGraphMPGNN', architecture_version='causal_graph_mpgnn_v1_5_mpgnn_time_decay',
+        execution_version='content_attention_decayed_prefix_mpgnn_v1', time_decay=args.time_decay,
+        time_decay_location='mpgnn' if args.time_decay else 'none',
         arguments={k: str(v) if isinstance(v, Path) else v for k,v in vars(args).items()},
         commit=subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
         diagnostic=bool(args.small_model or args.max_samples_per_split or args.epochs < 50),
