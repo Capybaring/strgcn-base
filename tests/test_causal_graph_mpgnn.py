@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def model(**kwargs):
     torch.manual_seed(47)
+    kwargs.setdefault('use_dcf_lag',False) # Retain strict baseline direction checks.
     return CausalGraphMPGNN(num_vars=4, exogenous_var_indices=[0,2,3], hid_dim=8,
                             num_heads=2, dropout=0., **kwargs)
 
@@ -247,10 +248,11 @@ def test_new_cli_train_validation_test_and_protocol(tmp_path,dataset):
     assert result.returncode==0,result.stdout+result.stderr
     metrics=json.loads((out/'FullExo'/dataset/'results/metrics.json').read_text())
     protocol=metrics['protocol']['graph_operator']
-    assert not protocol['gru'] and not protocol['lag_relation'] and not protocol['future_x_to_historical_y']
+    assert not protocol['gru'] and protocol['lag_relation'] and not protocol['future_x_to_historical_y']
     assert protocol['feature_prefix_causal'] and not protocol['history_bidirectional']
     assert protocol['direct_historical_x_query'] and protocol['fusion_history_time_constraint']
     assert not protocol['time_decay'] and protocol['time_encoding']
+    assert protocol['dcf_lag'] and not protocol['prefix_causal']
     assert protocol['static_var_indices']==([0,1,2,3] if dataset=='physionet' else [])
     assert 'BATCH_TIMING' in result.stdout
     assert (out/'FullExo'/dataset/'results/test_y_mask.npy').exists()
@@ -281,7 +283,7 @@ def test_new_processed_dag_path(tmp_path):
     assert result.returncode==0,result.stdout+result.stderr
     metrics=json.loads((out/'metrics.json').read_text())
     assert metrics['protocol']['primary_space']=='train_standardized'
-    assert not metrics['protocol']['graph_operator']['lag_relation']
+    assert metrics['protocol']['graph_operator']['lag_relation']
     assert (out/'test_y_mask.npy').exists()
 
 
@@ -295,7 +297,7 @@ def test_default_epochs_remain_50(tmp_path):
             env=None
         else:
             command=['bash','scripts/run_causal_graph_mpgnn.sh','--device','cpu']
-            env={k:v for k,v in os.environ.items() if k not in ('EPOCHS','INPUT_MODE','TIME_DECAY')}
+            env={k:v for k,v in os.environ.items() if k not in ('EPOCHS','INPUT_MODE','TIME_DECAY','LAG_DCF')}
             env.update(PYTHON=sys.executable,RUN_DIR=str(out),DRY_RUN='1')
         result=subprocess.run(command,cwd=ROOT,env=env,capture_output=True,text=True,timeout=30)
         assert result.returncode==0,result.stdout+result.stderr
@@ -303,10 +305,12 @@ def test_default_epochs_remain_50(tmp_path):
         configs=list(out.glob('FullExo/*/config.yaml'))
         assert {path.parent.name for path in configs}=={'activity','mimic','physionet','ushcn'}
         assert not json.loads((out/'manifest.json').read_text())['time_decay']
+        assert json.loads((out/'manifest.json').read_text())['dcf_lag']
         for path in configs:
             assert yaml.safe_load(path.read_text())['train_config']['trainer_params']['max_epoch_num']==50
             params=yaml.safe_load(path.read_text())['model_config']['model_params']
             assert params['use_time_decay'] is False
+            assert params['use_dcf_lag'] is True
             assert 'use_temporal_graph' not in params and 'use_time_value_gate' not in params
 
 

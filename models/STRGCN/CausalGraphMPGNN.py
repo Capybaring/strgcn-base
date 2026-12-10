@@ -1,6 +1,8 @@
-"""Causal attention (decay off by default) -> time-constrained X-to-Y MPNN.
+"""Causal attention (no decay) -> historical DCF lag-assisted X-to-Y MPNN.
 
-No recurrent cells or lag estimator. Historical Y never receives future X.
+One classical DCF lag matrix per sample; no learned pair MLP or recurrent cells.
+Whole-history lag statistics are not receiver-prefix causal. Direct edge masks
+remain time-constrained. Historical Y never receives future X.
 Future queries read fused historical Y, then time-visible known X.
 """
 import math
@@ -9,6 +11,7 @@ from torch import nn
 from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
 from .TimeGapGraph import FixedSineTime
+from .DCFLagEstimator import DCFLagEstimator
 
 
 class CausalGraphAttention(nn.Module):
@@ -74,24 +77,63 @@ class CausalGraphAttention(nn.Module):
 
 
 class DirectedPrefixMPGNN(nn.Module):
-    """M(h_X)=MLP(LN(h_X+type)); mean legal messages; residual MLP update.
+    """M(h_X)=MLP(LN(h_X+type)); legal mean; residual MLP update.
 
-    Sorted timestamp prefix sums implement exactly the directed edge reduction.
-    No edge-by-channel tensor, attention normalization, lag gate or GRU.
+    Optional classical variable lags select scalar lag-alignment weights.
+    Without lags the original prefix-sum reduction remains exact. Neither path
+    constructs edge-by-hidden-channel features or recurrent state.
     """
-    def __init__(self, dim, dropout):
+    def __init__(self, dim, dropout, chunk_size=256, score_budget=4194304,
+                 lag_strength=.5, lag_bandwidth_bins=1.):
         super().__init__()
+        self.chunk_size, self.score_budget = chunk_size, score_budget
+        self.lag_strength, self.lag_bandwidth_bins = lag_strength, lag_bandwidth_bins
         self.source_norm = nn.LayerNorm(dim)
         self.message = nn.Sequential(nn.Linear(dim, dim), nn.SiLU(), nn.Linear(dim, dim))
         self.receiver_norm = nn.LayerNorm(dim)
         self.update = nn.Sequential(nn.Linear(2*dim, 2*dim), nn.SiLU(), nn.Linear(2*dim, dim))
         self.dropout = nn.Dropout(dropout)
 
-    def forward(self, y, x, yt, xt, yvalid, historical_x, ytypes, xtypes):
+    def forward(self, y, x, yt, xt, yvalid, historical_x, ytypes, xtypes,
+                lag=None, yvar=None, xvar=None):
         if not x.shape[1] or not y.shape[1]:
             return y
         messages = self.message(self.source_norm(x+xtypes))
         messages = torch.where(historical_x[..., None], messages, 0.)
+        if lag is not None and self.lag_strength and lag['lag'].shape[1] and lag['lag'].shape[2]:
+            if yvar is None or xvar is None:
+                raise ValueError('Lag-assisted fusion requires source and receiver variable IDs')
+            yc = lag['receiver_index'][yvar].clamp_min(0)
+            xc = lag['source_index'][xvar].clamp_min(0)
+            rows = torch.arange(len(y), device=y.device)[:, None, None]
+            chunk = min(self.chunk_size, max(1, self.score_budget // max(1, len(y)*x.shape[1])))
+            means, degrees = [], []
+            for start in range(0, y.shape[1], chunk):
+                stop = min(start+chunk, y.shape[1])
+                with torch.no_grad():
+                    tau = lag['lag'][rows, yc[:, start:stop, None], xc[:, None, :]]
+                    supported = lag['supported'][rows, yc[:, start:stop, None], xc[:, None, :]]
+                    gap = yt[:, start:stop, None] - xt[:, None, :]
+                    legal = historical_x[:, None, :] & (gap >= 0)
+                    bandwidth = (lag['bin_width']*self.lag_bandwidth_bins).clamp_min(
+                        torch.finfo(tau.dtype).eps)[:, None, None]
+                    proximity = torch.exp(-.5*((gap-tau)/bandwidth).square())
+                    weight = torch.where(supported, 1-self.lag_strength+self.lag_strength*proximity, 1.)
+                    weight = torch.where(legal, weight, 0.)
+                    total = weight.sum(-1)
+                    # With strength=1 an unsupported observation neighborhood
+                    # can have zero mass. Fall back to the original mean there.
+                    weight = torch.where((total > 0)[..., None], weight, legal.to(weight.dtype))
+                    total = weight.sum(-1)
+                    # Normalize in statistics precision before any autocast
+                    # conversion, so small kernel masses do not vanish in V's dtype.
+                    normalized_weight = weight/total.clamp_min(torch.finfo(total.dtype).tiny)[..., None]
+                means.append(normalized_weight.to(messages.dtype)@messages)
+                degrees.append(total > 0)
+            mean = torch.cat(means, 1)
+            active = yvalid & torch.cat(degrees, 1)
+            update = self.update(torch.cat((self.receiver_norm(y+ytypes), mean), -1))
+            return torch.where(active[..., None], y+self.dropout(update), y)
         prefix = F.pad(messages.cumsum(1), (0, 0, 1, 0))
         count = F.pad(historical_x.long().cumsum(1), (1, 0))
         degree = torch.searchsorted(xt.contiguous(), yt.contiguous(), right=True)
@@ -107,7 +149,10 @@ class CausalGraphMPGNN(nn.Module):
                  dropout=.1, receiver_chunk_size=256, include_future_x=True,
                  static_var_indices=None, exogenous_var_indices=None, num_vars=None,
                  attention_backend='sdpa', checkpoint_messages=False,
-                 attention_score_budget=4194304, use_time_decay=False, global_args=None):
+                 attention_score_budget=4194304, use_time_decay=False,
+                 use_dcf_lag=True, dcf_bins=17, dcf_max_lag_fraction=.5,
+                 dcf_min_pairs=5, dcf_min_observations=3,
+                 lag_strength=.5, lag_bandwidth_bins=1., global_args=None):
         super().__init__()
         g = global_args or {}
         num_vars = num_vars or g.get('num_of_vals')
@@ -119,6 +164,8 @@ class CausalGraphMPGNN(nn.Module):
             raise ValueError('Invalid depth, chunk size, score budget or dropout')
         if attention_backend not in ('sdpa', 'reference'):
             raise ValueError('attention_backend must be sdpa or reference')
+        if not 0 <= lag_strength <= 1 or lag_bandwidth_bins <= 0:
+            raise ValueError('Lag strength must be in [0,1] and bandwidth must be positive')
         exo = list(exogenous_var_indices if exogenous_var_indices is not None else g.get('exogenous_var_indices', []))
         fixed = list(static_var_indices if static_var_indices is not None else g.get('static_var_indices', []))
         if any(i < 0 or i >= num_vars for i in exo+fixed) or not set(fixed) <= set(exo):
@@ -126,6 +173,7 @@ class CausalGraphMPGNN(nn.Module):
         self.num_vars, self.hid_dim = num_vars, hid_dim
         self.include_future_x = include_future_x
         self.use_time_decay = use_time_decay
+        self.use_dcf_lag = use_dcf_lag
         self.register_buffer('is_exo', torch.tensor([i in exo for i in range(num_vars)]))
         self.register_buffer('is_static', torch.tensor([i in fixed for i in range(num_vars)]))
         self.time = FixedSineTime(hid_dim)
@@ -136,29 +184,49 @@ class CausalGraphMPGNN(nn.Module):
                        score_budget=attention_score_budget, backend=attention_backend,
                        checkpoint_attention=checkpoint_messages)
         self.layers = nn.ModuleList([CausalGraphAttention(**options, time_decay=use_time_decay) for _ in range(n_layer)])
-        self.fusion = DirectedPrefixMPGNN(hid_dim, dropout)
+        self.fusion = DirectedPrefixMPGNN(hid_dim, dropout, receiver_chunk_size,
+            attention_score_budget, lag_strength, lag_bandwidth_bins)
         self.query_y = CausalGraphAttention(**options)
         self.query_x = CausalGraphAttention(**options)
         self.readout = nn.Sequential(nn.Linear(hid_dim, hid_dim), nn.SiLU(), nn.Linear(hid_dim, 1))
+        self.lag_estimator = DCFLagEstimator(num_vars, sorted(set(exo)),
+            [i for i in range(num_vars) if i not in exo], bins=dcf_bins,
+            max_lag_fraction=dcf_max_lag_fraction, min_pairs=dcf_min_pairs,
+            min_observations=dcf_min_observations, chunk_size=receiver_chunk_size,
+            pair_budget=attention_score_budget) if use_dcf_lag else None
 
     def protocol(self):
-        return dict(architecture='CausalGraphMPGNN v1.4 time-decay ablation with original prefix fusion and decoder',
+        return dict(architecture='CausalGraphMPGNN v1.9 classical DCF lag-assisted fusion' if self.use_dcf_lag else 'CausalGraphMPGNN v1.4 no-time-decay baseline',
             feature_operator='shared QKV causal attention separately within X and Y; ' + (
                 'per-head -softplus(rate)*real_delta' if self.use_time_decay else 'no time-decay logit bias'),
-            fusion='historical X -> historical Y ONLY; source-only MLP messages, legal-edge mean, residual MLP update',
-            fusion_implementation='sorted timestamp prefix sums; no pairwise hidden features',
+            fusion='historical X -> historical Y ONLY; source-only MLP messages, lag-aligned weighted mean, residual MLP update' if self.use_dcf_lag else 'historical X -> historical Y ONLY; source-only MLP messages, legal-edge mean, residual MLP update',
+            fusion_implementation='chunked scalar lag weights @ node messages; no pairwise hidden features' if self.use_dcf_lag else 'sorted timestamp prefix sums; no pairwise hidden features',
             decoder='future Y queries read fused history Y then time-visible history/known-future X',
             include_future_x=self.include_future_x, static_var_indices=torch.where(self.is_static)[0].tolist(),
             static='earliest baseline; unchanged as receiver; no source age penalty',
-            future_x_to_historical_y=False, lag_relation=False, gru=False, no_top_k=True,
-            feature_prefix_causal=True, prefix_causal=True, auxiliary_loss=False,
+            future_x_to_historical_y=False, lag_relation=self.use_dcf_lag, gru=False, no_top_k=True,
+            feature_prefix_causal=True, prefix_causal=not self.use_dcf_lag, auxiliary_loss=False,
+            dcf_lag=self.use_dcf_lag,
+            lag_matrix='one [B,V_Y,V_X] matrix per sample; rows=receiver Y, columns=source X; positive means X leads Y',
+            lag_inputs='historical dynamic raw observation scalars and timestamps only; no future X/Y or hidden features',
+            lag_estimator='non-trainable global-normalized DCF; strongest absolute supported peak, sign retained',
+            lag_config=dict(bins=self.lag_estimator.bins, max_lag_fraction=self.lag_estimator.max_lag_fraction,
+                min_pairs=self.lag_estimator.min_pairs, min_observations=self.lag_estimator.min_observations) if self.use_dcf_lag else None,
+            lag_units='same normalized actual-time units as batch_timestamp',
+            lag_weight='(1-strength)+strength*exp(-0.5*((delta-lag)/bandwidth)^2); normalized weighted mean; unknown/static pairs use weight=1',
+            lag_strength=self.fusion.lag_strength, lag_bandwidth_bins=self.fusion.lag_bandwidth_bins,
+            lag_statistics_prefix_causal=False if self.use_dcf_lag else None,
             time_decay=self.use_time_decay, time_encoding=True, history_bidirectional=False,
             fusion_history_time_constraint=True, direct_historical_x_query=True,
             attention_layout='batched 4D QKV; null source; receiver chunks bounded by score budget',
             parameter_count=sum(p.numel() for p in self.parameters()))
 
+    def estimate_lags(self, **batch):
+        """Inspect DCF matrices/curves on a batch, without running the encoder."""
+        return self.forward(**batch, return_lag_diagnostics=True)
+
     def forward(self, batch_value, batch_timestamp, batch_var_idx, batch_node_type=None,
-                batch_pred_mask=None, batch_pad_mask=None, **unused):
+                batch_pred_mask=None, batch_pad_mask=None, return_lag_diagnostics=False, **unused):
         if batch_node_type is None or batch_pred_mask is None or batch_value.ndim != 2:
             raise ValueError('Explicit [B,L] values, roles and target mask required')
         valid = torch.ones_like(batch_value, dtype=torch.bool) if batch_pad_mask is None else batch_pad_mask.bool()
@@ -211,6 +279,17 @@ class CausalGraphMPGNN(nn.Module):
             return index, mask
         oi, ov = plan(groups); qi, qv = plan(queries)
         static = self.is_static[ids]
+        historical_x = ov[0::2] & (roles.flatten()[oi[0::2]] == 0)
+        lag = None
+        if self.lag_estimator is not None:
+            lag = self.lag_estimator(values.flatten()[oi[0::2]], values.flatten()[oi[1::2]],
+                times.flatten()[oi[0::2]], times.flatten()[oi[1::2]],
+                ids.flatten()[oi[0::2]], ids.flatten()[oi[1::2]],
+                historical_x & ~static.flatten()[oi[0::2]], ov[1::2])
+        if return_lag_diagnostics:
+            if lag is None:
+                raise ValueError('Enable use_dcf_lag to estimate lag matrices')
+            return lag
         types = self.node_type((~self.is_exo[ids]).long()+2*static.long())
         h0 = self.encoder(torch.cat((values[..., None], self.time(times)*(~static)[..., None]), -1))+self.variable(ids)
         h = h0.flatten(0, 1)[oi]
@@ -225,8 +304,8 @@ class CausalGraphMPGNN(nn.Module):
         xt, yt = sorted_times[0::2], tt[1::2]
         xv, yv = ov[0::2], ov[1::2]
         xtypes, ytypes = ty[0::2], ty[1::2]
-        historical_x = xv & (roles.flatten()[oi[0::2]] == 0)
-        fused = self.fusion(hy, hx, yt, xt, yv, historical_x, ytypes, xtypes)
+        fused = self.fusion(hy, hx, yt, xt, yv, historical_x, ytypes, xtypes,
+                            lag=lag, yvar=ids.flatten()[oi[1::2]], xvar=ids.flatten()[oi[0::2]])
         query_times, query_ids = times.flatten()[qi], ids.flatten()[qi]
         query = self.time(query_times)+self.variable(query_ids)
         query_types = self.node_type(torch.ones_like(query_ids))

@@ -1,6 +1,10 @@
-# CausalGraphMPGNN：无时间衰减消融 + 时间受限 X→Y MPGNN
+# CausalGraphMPGNN：DCF 滞后聚合与无时间衰减对照
 
-当前恢复至无时间衰减版本 `fe98f8a9e4dacccf6f2ad42745f520b9b005c0f6`，模型名 `CausalGraphMPGNN`。
+当前默认 `LAG_DCF=1 TIME_DECAY=0`，使用历史原始标量的经典 DCF 峰值滞后矩阵辅助 MPGNN。
+公式、诊断接口、计算方式及新输出目录见 [DCF 滞后估计](DCF_LAG_MPGNN_zh.md)。
+下面保留原无衰减结构的说明；通过 `LAG_DCF=0` 可运行该对照。
+
+无时间衰减对照对应版本 `fe98f8a9e4dacccf6f2ad42745f520b9b005c0f6`，模型名 `CausalGraphMPGNN`。
 已移除独立时序图、时序特征 Q/K 拼接和消息时间门控，保留原时间编码与时间方向约束。
 原 `DecayMPGNN` 和旧配置保留供历史结果复现；
 新训练使用 `run_causal_graph_mpgnn.sh`，不要沿用旧 GRU 入口。
@@ -49,7 +53,7 @@ cd /home/ybhuo/hq/STRGCN
 git pull --ff-only strgcn-base master
 
 TPATCH_DATA_ROOT=/home/ybhuo/hq/STRGCN/data/tpatch-data \
-INPUT_MODE=FullExo TIME_DECAY=0 BATCH_SIZE=32 PROFILE_STEPS=5 \
+INPUT_MODE=FullExo LAG_DCF=0 TIME_DECAY=0 BATCH_SIZE=32 PROFILE_STEPS=5 \
 bash scripts/run_causal_graph_mpgnn.sh --device cuda:2
 ```
 
@@ -68,7 +72,7 @@ processed 数据集单独用名称，如 `BE`，并通过 `PROCESSED_DATA_ROOT` 
 ## 验证与基准
 
 ```bash
-python -m pytest -q tests/test_causal_graph_mpgnn.py
+python -m pytest -q tests/test_dcf_lag.py tests/test_causal_graph_mpgnn.py
 python scripts/benchmark_causal_graph_mpgnn.py --device cuda:2 --batch-size 32 \
   --output /tmp/causal_graph_mpgnn_cuda_b32.json
 ```

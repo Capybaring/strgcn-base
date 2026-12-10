@@ -1,20 +1,22 @@
 
 # STRGCN
 
-## 当前方案：CausalGraphMPGNN（无 GRU、无滞后关系）
+## 当前方案：CausalGraphMPGNN（无 GRU、经典 DCF 滞后估计）
 
-本轮为无时间衰减消融：默认 `TIME_DECAY=0`，只去掉 attention 的时间衰减偏置，
-保留时间编码与因果时间掩码。设置 `TIME_DECAY=1` 可运行有衰减对照。
-模型恢复至 `fe98f8a` 的结构，没有独立时序图、时序特征 Q/K 拼接或消息时间门控。
+当前默认 `LAG_DCF=1 TIME_DECAY=0`：以无时间衰减版本为基础，用经典 DCF 从历史原始标量
+估计每个样本一张变量级 X→Y 滞后时间矩阵，辅助 MPGNN 优先聚合时间差接近该滞后的来源。
+保留时间编码和直接因果掩码，不恢复独立时序图、Q/K 时序拼接或消息时间衰减。
+`LAG_DCF=0` 恢复 `8a9978a` / `fe98f8a` 的无时间衰减对照。
 X/Y 两路分别采用因果图注意力；随后仅用不晚于接收节点的历史 X 向历史 Y 做
-定向 MPGNN 聚合，采用节点消息 MLP、前缀均值和残差 MLP 更新。未来查询先读 Y，再读
-截至目标时刻可见的历史/已知未来 X。默认最多50轮，早停保留；没有 GRU 或关系矩阵 A。
+定向 MPGNN 聚合，采用节点消息 MLP、DCF 滞后对齐加权均值和残差 MLP 更新。未来查询先读 Y，再读
+截至目标时刻可见的历史/已知未来 X。默认最多50轮，早停保留；矩阵元素是滞后时间，不是神经关系强度。
 
 ```bash
-TIME_DECAY=0 PROFILE_STEPS=5 BATCH_SIZE=32 bash scripts/run_causal_graph_mpgnn.sh --device cuda:2
+LAG_DCF=1 TIME_DECAY=0 PROFILE_STEPS=5 BATCH_SIZE=32 bash scripts/run_causal_graph_mpgnn.sh --device cuda:2
 ```
 
 数据和指标协议保持原设置，结果写入独立目录。详见 [结构、效率和主目录命令](docs/CAUSAL_GRAPH_MPGNN_zh.md)。
+DCF 公式、矩阵诊断接口、分箱参数和回退规则见 [DCF 滞后估计说明](docs/DCF_LAG_MPGNN_zh.md)。
 默认依次运行 Activity、MIMIC、PhysioNet、USHCN，最多50轮并保留早停。
 
 
