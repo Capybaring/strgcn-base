@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run content-only causal graph attention and time-decayed X-to-Y MPGNN."""
+"""Run relative-time K-gated causal attention and original prefix MPGNN."""
 import argparse
 import csv
 import json
@@ -23,8 +23,8 @@ def main():
     parser.add_argument('--device', default='cpu')
     parser.add_argument('--input-mode', choices=['FullExo', 'HistExo', 'NoExo'], default='FullExo')
     parser.add_argument('--compare-exogenous', action='store_true')
-    parser.add_argument('--time-decay', action=argparse.BooleanOptionalAction, default=True,
-                        help='Decay MPGNN messages only (default on); --no-time-decay disables it')
+    parser.add_argument('--time-key-gate', action=argparse.BooleanOptionalAction, default=True,
+                        help='Relative-time grouped K modulation (default on); MPGNN has no decay')
     parser.add_argument('--epochs', type=int, default=50)
     parser.add_argument('--batch-size', type=int)
     parser.add_argument('--seed', type=int, default=3407)
@@ -52,9 +52,9 @@ def main():
     modes = ['FullExo', 'NoExo'] if args.compare_exogenous else [args.input_mode]
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
-    manifest = dict(model='CausalGraphMPGNN', architecture_version='causal_graph_mpgnn_v1_5_mpgnn_time_decay',
-        execution_version='content_attention_decayed_prefix_mpgnn_v1', time_decay=args.time_decay,
-        time_decay_location='mpgnn' if args.time_decay else 'none',
+    manifest = dict(model='CausalGraphMPGNN', architecture_version='causal_graph_mpgnn_v1_6_time_key_gate',
+        execution_version='grouped_key_score_prefix_mpgnn_v1', time_decay=False,
+        time_decay_location='none', time_key_gate=args.time_key_gate,
         arguments={k: str(v) if isinstance(v, Path) else v for k,v in vars(args).items()},
         commit=subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
         diagnostic=bool(args.small_model or args.max_samples_per_split or args.epochs < 50),
@@ -82,7 +82,7 @@ def main():
                 data['data_processor_params']['max_samples_per_split' if records else 'max_windows_per_split'] = args.max_samples_per_split
             params = config['model_config']['model_params']
             params.update(n_layer=args.layers, receiver_chunk_size=args.chunk_size, include_future_x=mode == 'FullExo',
-                          use_time_decay=args.time_decay)
+                          use_time_key_gate=args.time_key_gate)
             params['checkpoint_messages'] = args.checkpoint and not args.no_checkpoint
             if args.small_model:
                 params.update(hid_dim=8, num_heads=2, dropout=0.)

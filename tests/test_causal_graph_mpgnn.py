@@ -1,6 +1,7 @@
-"""Decay in MPGNN only: stable weighted prefix, causal features and CLI."""
+"""Grouped time-aware K gates, identity initialization, causal prefix fusion and CLI."""
 import copy
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -25,10 +26,12 @@ def model(**kwargs):
 
 
 @pytest.mark.parametrize('checkpoint',[False,True])
-@pytest.mark.parametrize('time_decay',[False,True])
-def test_batched_attention_reference_chunking_and_gradients(checkpoint,time_decay):
-    a=model(checkpoint_messages=checkpoint,receiver_chunk_size=2,attention_score_budget=32,use_time_decay=time_decay)
-    b=model(attention_backend='reference',receiver_chunk_size=64,use_time_decay=time_decay)
+@pytest.mark.parametrize('key_gate',[False,True])
+def test_batched_attention_reference_chunking_and_gradients(checkpoint,key_gate):
+    a=model(checkpoint_messages=checkpoint,receiver_chunk_size=2,attention_score_budget=32,use_time_key_gate=key_gate)
+    b=model(attention_backend='reference',receiver_chunk_size=64,use_time_key_gate=key_gate)
+    if key_gate:
+        with torch.no_grad():a.layers[0].key_gate_weight.normal_(0,.2)
     b.load_state_dict(a.state_dict())
     x={k:v.repeat(2,1) for k,v in batch().items()}
     actual,expected=a(**x),b(**x)
@@ -40,8 +43,8 @@ def test_batched_attention_reference_chunking_and_gradients(checkpoint,time_deca
             assert torch.isfinite(p.grad).all(),name
             torch.testing.assert_close(p.grad,q.grad,atol=2e-5,rtol=2e-3,msg=name)
     assert all(layer.rate is None for layer in a.layers)
-    if time_decay: assert a.fusion.rate.grad.abs()>0
-    else: assert a.fusion.rate is None
+    if key_gate: assert a.layers[0].key_gate_weight.grad.abs().sum()>0
+    assert not hasattr(a.fusion,'rate')
     assert not any(isinstance(m,(nn.GRU,nn.GRUCell,nn.LSTM,nn.LSTMCell)) for m in a.modules())
     assert not hasattr(a,'relation') and not hasattr(a,'memory')
 
@@ -90,12 +93,52 @@ def test_no_decay_removes_gap_bias_but_preserves_causal_mask():
     torch.testing.assert_close(m(changed,changed,times,times,valid,valid,types,types,static)[:,:3],actual[:,:3])
 
 
-def test_decay_toggle_keeps_common_initial_parameters_identical():
-    off=model(use_time_decay=False);on=model()
+def test_key_gate_starts_as_identity_with_identical_common_parameters():
+    off=model(use_time_key_gate=False);on=model()
     off_state,on_state=off.state_dict(),on.state_dict()
-    assert set(on_state)-set(off_state)=={'fusion.rate'}
+    assert set(on_state)-set(off_state)=={'layers.0.key_gate_weight'}
     for key,value in off_state.items():torch.testing.assert_close(value,on_state[key],rtol=0,atol=0)
-    assert not off.protocol()['time_decay'] and on.protocol()['time_decay']
+    torch.testing.assert_close(off(**batch()),on(**batch()),atol=2e-6,rtol=2e-5)
+    assert not off.protocol()['time_key_gate'] and on.protocol()['time_key_gate']
+    assert not on.protocol()['time_decay']
+
+
+def test_grouped_key_gate_matches_explicit_pairwise_k_and_gradients():
+    torch.manual_seed(19)
+    a=CausalGraphAttention(8,2,0.,2,128,time_key_gate=True).double()
+    with torch.no_grad():a.key_gate_weight.normal_(0,.3)
+    b=copy.deepcopy(a)
+    h=torch.randn(1,4,8,dtype=torch.float64,requires_grad=True)
+    hh=h.detach().clone().requires_grad_()
+    times=torch.tensor([[0.,.2,.6,1.]],dtype=torch.float64)
+    valid=torch.ones(1,4,dtype=torch.bool);types=torch.randn_like(h)
+    static=torch.tensor([[True,False,False,False]])
+    actual=a(h,h,times,times,valid,valid,types,types,static)
+    q=b.split(b.q(b.norm(hh+types)));k=b.split(b.k(b.norm(hh+types)));v=b.split(b.v(b.norm(hh+types)))
+    gap=times[:,:,None]-times[:,None,:]
+    age=torch.where(static[:,None,:],0.,gap.clamp_min(0))
+    features=torch.stack([age/(1+age),torch.sin(2*math.pi*age),torch.cos(2*math.pi*age)-1,
+                          torch.sin(8*math.pi*age),torch.cos(8*math.pi*age)-1],-1)
+    gates=1+.5*torch.tanh(torch.einsum('bqsf,hgf->bhqsg',features,b.key_gate_weight))
+    gates=gates.repeat_interleave(b.head_dim//b.key_gate_groups,-1)
+    modified_k=k[:,:,None,:,:]*gates
+    logits=torch.einsum('bhqd,bhqsd->bhqs',q,modified_k)/math.sqrt(b.head_dim)
+    logits=torch.nn.functional.pad(logits.masked_fill(~(gap>=0)[:,None],-torch.inf),(0,1),value=0.)
+    msg=(logits.softmax(-1)@torch.nn.functional.pad(v,(0,0,0,1))).transpose(1,2).reshape_as(hh)
+    expected=hh+b.out(msg);expected=expected+b.ffn(b.ffn_norm(expected))
+    torch.testing.assert_close(actual,expected,atol=1e-12,rtol=1e-10)
+    actual.square().sum().backward();expected.square().sum().backward()
+    torch.testing.assert_close(h.grad,hh.grad,atol=1e-10,rtol=1e-8)
+    for p,r in zip(a.parameters(),b.parameters()):
+        torch.testing.assert_close(p.grad,r.grad,atol=1e-10,rtol=1e-8)
+    # Static source K is exactly unchanged by relative age.
+    torch.testing.assert_close(gates[:,:,:,0],torch.ones_like(gates[:,:,:,0]))
+    with torch.no_grad():
+        rescaled=a(h,h,times*1.7,times*1.7,valid,valid,types,types,static)
+        assert not torch.allclose(rescaled,actual) # Relative gaps affect matching after the gate learns.
+        changed=h.detach().clone();changed[:,3,0]+=3.
+        future_changed=a(changed,changed,times,times,valid,valid,types,types,static)
+        torch.testing.assert_close(future_changed[:,:3],actual[:,:3])
 
 
 def test_prefix_mpgnn_is_dense_directed_message_mean_and_gradient_equivalent():
@@ -121,52 +164,6 @@ def test_prefix_mpgnn_is_dense_directed_message_mean_and_gradient_equivalent():
     torch.testing.assert_close(y.grad,yy.grad,atol=1e-10,rtol=1e-8)
     for p,q in zip(a.parameters(),b.parameters()):
         torch.testing.assert_close(p.grad,q.grad,atol=1e-10,rtol=1e-8)
-
-
-@pytest.mark.parametrize('extreme',[False,True])
-def test_decayed_prefix_matches_dense_weighted_messages_and_gradients(extreme):
-    torch.manual_seed(8)
-    a=DirectedPrefixMPGNN(8,0.,time_decay=True).double();b=copy.deepcopy(a)
-    x=torch.randn(2,5,8,dtype=torch.float64,requires_grad=True)
-    y=torch.randn(2,4,8,dtype=torch.float64,requires_grad=True)
-    xx=x.detach().clone().requires_grad_();yy=y.detach().clone().requires_grad_()
-    xt=torch.tensor([[0.,.2,.2,.8,float('inf')],[.1,.4,.5,.9,float('inf')]],dtype=torch.float64)
-    yt=torch.tensor([[-.1,.2,.6,1.],[-.1,.2,.6,1.]],dtype=torch.float64)
-    if extreme:xt=xt*1e6;yt=yt*1e6
-    hist=torch.tensor([[True,True,True,False,False],[False,False,False,False,False]])
-    fixed=torch.tensor([[True,False,False,False,False],[False,False,False,False,False]])
-    valid=torch.tensor([[True,True,False,True],[True,True,True,True]])
-    tx=torch.randn_like(x);ty=torch.randn_like(y)
-    actual=a(y,x,yt,xt,valid,hist,ty,tx,source_static=fixed)
-    legal=hist[:,None,:]&(xt[:,None,:]<=yt[:,:,None])
-    age=torch.where(fixed[:,None,:],0.,(yt[:,:,None]-xt[:,None,:]).clamp_min(0))
-    weight=torch.exp(-torch.nn.functional.softplus(b.rate)*age)*legal
-    messages=b.message(b.source_norm(xx+tx))
-    mean=torch.einsum('bys,bsd->byd',weight,messages)/legal.sum(-1).clamp_min(1)[...,None]
-    expected=yy+b.update(torch.cat((b.receiver_norm(yy+ty),mean),-1))
-    expected=torch.where((valid & legal.any(-1))[...,None],expected,yy)
-    torch.testing.assert_close(actual,expected,atol=1e-12,rtol=1e-10)
-    actual.square().sum().backward();expected.square().sum().backward()
-    torch.testing.assert_close(x.grad,xx.grad,atol=1e-10,rtol=1e-8)
-    torch.testing.assert_close(y.grad,yy.grad,atol=1e-10,rtol=1e-8)
-    for p,q in zip(a.parameters(),b.parameters()):
-        assert p.grad is not None and torch.isfinite(p.grad).all()
-        torch.testing.assert_close(p.grad,q.grad,atol=1e-10,rtol=1e-8)
-
-
-def test_single_message_really_decays_and_static_message_does_not():
-    torch.manual_seed(8)
-    m=DirectedPrefixMPGNN(8,0.,time_decay=True).double()
-    x=torch.randn(1,1,8,dtype=torch.float64);y=torch.randn(1,2,8,dtype=torch.float64)
-    xt=torch.tensor([[0.]],dtype=torch.float64);yt=torch.tensor([[0.,1.]],dtype=torch.float64)
-    xv=torch.ones(1,1,dtype=torch.bool);yv=torch.ones(1,2,dtype=torch.bool)
-    tx=torch.randn_like(x);ty=torch.randn_like(y);aggregates=[]
-    handle=m.update.register_forward_pre_hook(lambda module,args:aggregates.append(args[0][...,8:]))
-    m(y,x,yt,xt,yv,xv,ty,tx)
-    torch.testing.assert_close(aggregates[0][:,1],aggregates[0][:,0]*.5) # softplus(0)=log(2).
-    m(y,x,yt,xt,yv,xv,ty,tx,source_static=xv)
-    torch.testing.assert_close(aggregates[1][:,1],aggregates[1][:,0])
-    handle.remove()
 
 
 def test_no_future_x_to_history_y_but_visible_future_x_affects_later_query():
@@ -297,8 +294,7 @@ def test_new_cli_train_validation_test_and_protocol(tmp_path,dataset):
     assert not protocol['gru'] and not protocol['lag_relation'] and not protocol['future_x_to_historical_y']
     assert protocol['feature_prefix_causal'] and not protocol['history_bidirectional']
     assert protocol['direct_historical_x_query'] and protocol['fusion_history_time_constraint']
-    assert protocol['time_decay'] and protocol['time_encoding']
-    assert protocol['time_decay_location']=='mpgnn' and not protocol['attention_time_decay']
+    assert not protocol['time_decay'] and protocol['time_encoding'] and protocol['time_key_gate']
     assert protocol['static_var_indices']==([0,1,2,3] if dataset=='physionet' else [])
     assert 'BATCH_TIMING' in result.stdout
     assert (out/'FullExo'/dataset/'results/test_y_mask.npy').exists()
@@ -343,27 +339,25 @@ def test_default_epochs_remain_50(tmp_path):
             env=None
         else:
             command=['bash','scripts/run_causal_graph_mpgnn.sh','records','--device','cpu']
-            env={k:v for k,v in os.environ.items() if k not in ('EPOCHS','INPUT_MODE','TIME_DECAY')}
+            env={k:v for k,v in os.environ.items() if k not in ('EPOCHS','INPUT_MODE','TIME_KEY_GATE')}
             env.update(PYTHON=sys.executable,RUN_DIR=str(out),DRY_RUN='1')
         result=subprocess.run(command,cwd=ROOT,env=env,capture_output=True,text=True,timeout=30)
         assert result.returncode==0,result.stdout+result.stderr
-        manifest=json.loads((out/'manifest.json').read_text())
-        assert not manifest['diagnostic'] and manifest['time_decay']
-        assert manifest['time_decay_location']=='mpgnn'
+        assert not json.loads((out/'manifest.json').read_text())['diagnostic']
         for path in out.glob('FullExo/*/config.yaml'):
             assert yaml.safe_load(path.read_text())['train_config']['trainer_params']['max_epoch_num']==50
 
 
-@pytest.mark.parametrize('decay',[False,True])
-def test_time_decay_flag_is_saved_in_manifest_and_effective_config(tmp_path,decay):
+@pytest.mark.parametrize('gate',[False,True])
+def test_key_gate_flag_is_saved_in_manifest_and_effective_config(tmp_path,gate):
     out=tmp_path/'plan'
-    env={k:v for k,v in os.environ.items() if k not in ('TIME_DECAY','INPUT_MODE','EPOCHS')}
-    env.update(PYTHON=sys.executable,RUN_DIR=str(out),DRY_RUN='1',TIME_DECAY=str(int(decay)))
+    env={k:v for k,v in os.environ.items() if k not in ('TIME_KEY_GATE','INPUT_MODE','EPOCHS')}
+    env.update(PYTHON=sys.executable,RUN_DIR=str(out),DRY_RUN='1',TIME_KEY_GATE=str(int(gate)))
     result=subprocess.run(['bash','scripts/run_causal_graph_mpgnn.sh','ushcn','--device','cpu'],
         cwd=ROOT,env=env,capture_output=True,text=True,timeout=30)
     assert result.returncode==0,result.stdout+result.stderr
-    assert json.loads((out/'manifest.json').read_text())['time_decay']==decay
-    assert json.loads((out/'manifest.json').read_text())['time_decay_location']==('mpgnn' if decay else 'none')
+    manifest=json.loads((out/'manifest.json').read_text())
+    assert manifest['time_key_gate']==gate and not manifest['time_decay']
     c=yaml.safe_load((out/'FullExo/ushcn/config.yaml').read_text())
-    assert c['model_config']['model_params']['use_time_decay']==decay
+    assert c['model_config']['model_params']['use_time_key_gate']==gate
     assert c['train_config']['trainer_params']['max_epoch_num']==50
