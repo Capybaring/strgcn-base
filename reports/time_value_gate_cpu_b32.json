@@ -1,0 +1,27 @@
+{
+  "torch": "2.15.0",
+  "device": "cpu",
+  "threads": 1,
+  "batch_size": 32,
+  "scope": "Synthetic 336 observed+48 queries/sample; D32/H4; forward+MSE+backward; 1 warmup then 3 timed runs; excludes optimizer/data/validation; not GPU or accuracy evidence",
+  "timings": {
+    "content_only": {
+      "median_ms": 140.1671250059735,
+      "trials_ms": [
+        177.49154201010242,
+        136.00050000241026,
+        140.1671250059735
+      ],
+      "parameters": 36705
+    },
+    "time_value_gate": {
+      "median_ms": 205.02204100193921,
+      "trials_ms": [
+        205.02204100193921,
+        211.52758300013375,
+        192.1112909913063
+      ],
+      "parameters": 36709
+    }
+  }
+}

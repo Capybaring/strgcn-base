@@ -3,18 +3,19 @@
 
 ## 当前方案：CausalGraphMPGNN（无 GRU、无滞后关系）
 
-本轮采用相对时间条件化的分组 K 门控：默认 `TIME_KEY_GATE=1`，
-因果掩码保留，Q/V 不作时间调制，查询 attention 保持原样。
-MPGNN 恢复原始无衰减前缀均值；`TIME_KEY_GATE=0` 为内容 attention 对照。
+本轮采用方式二：默认 `TIME_VALUE_GATE=1`，内容 attention softmax 后，
+用时间衰减调节消息贡献，不再归一化。Q/K/V投影、因果掩码和查询保持原样。
+MPGNN 为原始无衰减前缀均值；`TIME_VALUE_GATE=0` 为内容 attention 对照。
 X/Y 两路分别采用因果图注意力；随后仅用不晚于接收节点的历史 X 向历史 Y 做
 定向 MPGNN 聚合，采用节点消息 MLP、原始前缀均值和残差 MLP 更新。未来查询先读 Y，再读
 截至目标时刻可见的历史/已知未来 X。默认最多50轮，早停保留；没有 GRU 或关系矩阵 A。
 
 ```bash
-TIME_KEY_GATE=1 PROFILE_STEPS=5 BATCH_SIZE=32 bash scripts/run_causal_graph_mpgnn.sh activity --device cuda:2
+TIME_VALUE_GATE=1 PROFILE_STEPS=5 BATCH_SIZE=32 bash scripts/run_causal_graph_mpgnn.sh --device cuda:2
 ```
 
 数据和指标协议保持原设置，结果写入独立目录。详见 [结构、效率和主目录命令](docs/CAUSAL_GRAPH_MPGNN_zh.md)。
+默认依次运行 Activity、MIMIC、PhysioNet、USHCN；也可显式传入 `records`。
 
 
 ### DAG-style MLP fusion with linearly aligned future covariates
