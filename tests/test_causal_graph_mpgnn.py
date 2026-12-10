@@ -1,4 +1,4 @@
-"""Post-softmax message gates, causal masks, original MPGNN and all-data CLI."""
+"""Legacy operator regressions and the current all-data training entry point."""
 import copy
 import json
 import math
@@ -21,6 +21,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def model(**kwargs):
     torch.manual_seed(47)
+    # Legacy causal-path assertions apply to the content/gate controls. Whole
+    # segment time summaries are deliberately covered separately.
+    kwargs.setdefault('use_temporal_graph',False)
     return CausalGraphMPGNN(num_vars=4, exogenous_var_indices=[0,2,3], hid_dim=8,
                             num_heads=2, dropout=0., **kwargs)
 
@@ -93,7 +96,7 @@ def test_no_decay_removes_gap_bias_but_preserves_causal_mask():
 
 
 def test_decay_toggle_keeps_common_initial_parameters_identical():
-    off=model(use_time_value_gate=False);on=model()
+    off=model(use_time_value_gate=False);on=model(use_time_value_gate=True)
     off_state,on_state=off.state_dict(),on.state_dict()
     assert set(on_state)-set(off_state)=={'layers.0.rate'}
     for key,value in off_state.items():torch.testing.assert_close(value,on_state[key],rtol=0,atol=0)
@@ -292,11 +295,12 @@ def test_new_cli_train_validation_test_and_protocol(tmp_path,dataset):
     metrics=json.loads((out/'FullExo'/dataset/'results/metrics.json').read_text())
     protocol=metrics['protocol']['graph_operator']
     assert not protocol['gru'] and not protocol['lag_relation'] and not protocol['future_x_to_historical_y']
-    assert protocol['feature_prefix_causal'] and not protocol['history_bidirectional']
+    assert not protocol['feature_prefix_causal'] and not protocol['history_bidirectional']
     assert protocol['direct_historical_x_query'] and protocol['fusion_history_time_constraint']
-    assert protocol['time_decay'] and protocol['time_encoding']
-    assert protocol['time_value_gate'] and not protocol['time_key_gate']
-    assert protocol['time_decay_location']=='attention_message' and not protocol['mpgnn_time_decay']
+    assert not protocol['time_decay'] and protocol['time_encoding']
+    assert protocol['temporal_graph'] and not protocol['time_value_gate']
+    assert protocol['temporal_context_in']=='feature Q/K only; concat-equivalent factored projections'
+    assert protocol['time_decay_location']=='none' and not protocol['mpgnn_time_decay']
     assert protocol['static_var_indices']==([0,1,2,3] if dataset=='physionet' else [])
     assert 'BATCH_TIMING' in result.stdout
     assert (out/'FullExo'/dataset/'results/test_y_mask.npy').exists()
@@ -341,22 +345,24 @@ def test_default_epochs_remain_50(tmp_path):
             env=None
         else:
             command=['bash','scripts/run_causal_graph_mpgnn.sh','--device','cpu']
-            env={k:v for k,v in os.environ.items() if k not in ('EPOCHS','INPUT_MODE','TIME_VALUE_GATE')}
+            env={k:v for k,v in os.environ.items() if k not in ('EPOCHS','INPUT_MODE','TIME_VALUE_GATE','TEMPORAL_GRAPH')}
             env.update(PYTHON=sys.executable,RUN_DIR=str(out),DRY_RUN='1')
         result=subprocess.run(command,cwd=ROOT,env=env,capture_output=True,text=True,timeout=30)
         assert result.returncode==0,result.stdout+result.stderr
         assert not json.loads((out/'manifest.json').read_text())['diagnostic']
+        assert json.loads((out/'manifest.json').read_text())['temporal_graph']
         configs=list(out.glob('FullExo/*/config.yaml'))
         assert {path.parent.name for path in configs}=={'activity','mimic','physionet','ushcn'}
         for path in configs:
             assert yaml.safe_load(path.read_text())['train_config']['trainer_params']['max_epoch_num']==50
+            assert yaml.safe_load(path.read_text())['model_config']['model_params']['use_temporal_graph']
 
 
 @pytest.mark.parametrize('decay',[False,True])
 def test_time_value_gate_flag_is_saved_in_manifest_and_effective_config(tmp_path,decay):
     out=tmp_path/'plan'
-    env={k:v for k,v in os.environ.items() if k not in ('TIME_VALUE_GATE','INPUT_MODE','EPOCHS')}
-    env.update(PYTHON=sys.executable,RUN_DIR=str(out),DRY_RUN='1',TIME_VALUE_GATE=str(int(decay)))
+    env={k:v for k,v in os.environ.items() if k not in ('TIME_VALUE_GATE','INPUT_MODE','EPOCHS','TEMPORAL_GRAPH')}
+    env.update(PYTHON=sys.executable,RUN_DIR=str(out),DRY_RUN='1',TIME_VALUE_GATE=str(int(decay)),TEMPORAL_GRAPH='0')
     result=subprocess.run(['bash','scripts/run_causal_graph_mpgnn.sh','ushcn','--device','cpu'],
         cwd=ROOT,env=env,capture_output=True,text=True,timeout=30)
     assert result.returncode==0,result.stdout+result.stderr

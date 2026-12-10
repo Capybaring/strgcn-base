@@ -3,19 +3,20 @@
 
 ## 当前方案：CausalGraphMPGNN（无 GRU、无滞后关系）
 
-本轮采用方式二：默认 `TIME_VALUE_GATE=1`，内容 attention softmax 后，
-用时间衰减调节消息贡献，不再归一化。Q/K/V投影、因果掩码和查询保持原样。
-MPGNN 为原始无衰减前缀均值；`TIME_VALUE_GATE=0` 为内容 attention 对照。
-X/Y 两路分别采用因果图注意力；随后仅用不晚于接收节点的历史 X 向历史 Y 做
-定向 MPGNN 聚合，采用节点消息 MLP、原始前缀均值和残差 MLP 更新。未来查询先读 Y，再读
-截至目标时刻可见的历史/已知未来 X。默认最多50轮，早停保留；没有 GRU 或关系矩阵 A。
+本轮将时间关系与内容关系分开：同变量时序图根据真实时间间隔学习边权，
+分别对历史 Y、历史 X、已知未来 X 汇聚出变量级特征；该特征只辅助关系 attention 的 Q/K，
+V 仍来自节点。时序图每次 forward 计算一次，同一变量/部分内共享，整个模型联合训练。
+默认 `TEMPORAL_GRAPH=1`、`TIME_VALUE_GATE=0`，不再施加单调时间衰减。
+后续历史 X→历史 Y 的时间约束 MPGNN，以及先 Y 后历史/未来 X 的查询保持原样。
+全片段共享特征不采用前缀汇聚，所以本版不宣称严格的节点级时间隔离。
 
 ```bash
-TIME_VALUE_GATE=1 PROFILE_STEPS=5 BATCH_SIZE=32 bash scripts/run_causal_graph_mpgnn.sh --device cuda:2
+TEMPORAL_GRAPH=1 PROFILE_STEPS=5 BATCH_SIZE=32 bash scripts/run_causal_graph_mpgnn.sh --device cuda:2
 ```
 
-数据和指标协议保持原设置，结果写入独立目录。详见 [结构、效率和主目录命令](docs/CAUSAL_GRAPH_MPGNN_zh.md)。
-默认依次运行 Activity、MIMIC、PhysioNet、USHCN；也可显式传入 `records`。
+默认依次运行 Activity、MIMIC、PhysioNet、USHCN，最多50轮并保留早停。
+数据和指标协议保持原设置，结果写入新的 `causal_graph_mpgnn_temporal_graph_qk_*` 目录。
+结构、对照开关和主目录命令见 [运行说明](docs/CAUSAL_GRAPH_MPGNN_zh.md)。
 
 
 ### DAG-style MLP fusion with linearly aligned future covariates

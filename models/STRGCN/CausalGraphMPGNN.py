@@ -1,7 +1,8 @@
-"""Content attention followed by unnormalized temporal message gates.
+"""Same-variable time graphs condition the Q/K of relation attention.
 
-No recurrent cells or lag estimator. Historical Y never receives future X.
-Future queries read fused historical Y, then time-visible known X.
+Time summaries are computed once per variable and history/future segment.
+Direct relation/fusion/query edge masks remain causal; whole-segment summaries
+are deliberately NOT prefix-causal. No recurrent cells or lag estimator.
 """
 import math
 import torch
@@ -9,11 +10,13 @@ from torch import nn
 from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
 from .TimeGapGraph import FixedSineTime
+from .VariableTemporalGraph import VariableTemporalGraph
 
 
 class CausalGraphAttention(nn.Module):
     def __init__(self, dim, heads, dropout, chunk_size, score_budget,
-                 time_decay=False, backend='sdpa', checkpoint_attention=False):
+                 time_decay=False, backend='sdpa', checkpoint_attention=False,
+                 temporal_context=False):
         super().__init__()
         self.heads, self.head_dim = heads, dim // heads
         self.chunk_size, self.score_budget = chunk_size, score_budget
@@ -26,17 +29,30 @@ class CausalGraphAttention(nn.Module):
                                  nn.Dropout(dropout), nn.Linear(2*dim, dim))
         self.dropout = nn.Dropout(dropout)
         self.rate = nn.Parameter(torch.zeros(heads)) if time_decay else None
+        self.context_norm = nn.LayerNorm(dim) if temporal_context else None
+        self.q_context = nn.Linear(dim, dim, bias=False) if temporal_context else None
+        self.k_context = nn.Linear(dim, dim, bias=False) if temporal_context else None
 
     def split(self, x):
         return x.reshape(*x.shape[:2], self.heads, self.head_dim).transpose(1, 2)
 
     def forward(self, query, memory, qt, mt, qvalid, mvalid, qtypes, mtypes,
-                source_static, receiver_static=None):
+                source_static, receiver_static=None, temporal_features=None,
+                query_context_index=None, memory_context_index=None):
         if not query.shape[1] or not memory.shape[1]:
             return query
-        q = self.split(self.q(self.norm(query + qtypes)))
+        q = self.q(self.norm(query + qtypes))
         normalized = self.norm(memory + mtypes)
-        k, v = self.split(self.k(normalized)), self.split(self.v(normalized))
+        k, v = self.k(normalized), self.split(self.v(normalized))
+        if self.context_norm is not None:
+            if temporal_features is None or query_context_index is None or memory_context_index is None:
+                raise ValueError('Temporal Q/K conditioning requires group features and node-to-group indices')
+            context = self.context_norm(temporal_features)
+            # Exactly a concatenation projection, factored to project each
+            # variable/segment vector only once. V keeps the original input.
+            q = q + self.q_context(context)[query_context_index]
+            k = k + self.k_context(context)[memory_context_index]
+        q, k = self.split(q), self.split(k)
         # Fixed null source: safe all-masked rows and optional refusal of old data.
         k = F.pad(k, (0, 0, 0, 1)); v = F.pad(v, (0, 0, 0, 1))
         rate = F.softplus(self.rate) if self.rate is not None else None
@@ -109,7 +125,8 @@ class CausalGraphMPGNN(nn.Module):
                  dropout=.1, receiver_chunk_size=256, include_future_x=True,
                  static_var_indices=None, exogenous_var_indices=None, num_vars=None,
                  attention_backend='sdpa', checkpoint_messages=False,
-                 attention_score_budget=4194304, use_time_value_gate=True, global_args=None):
+                 attention_score_budget=4194304, use_time_value_gate=False,
+                 use_temporal_graph=True, global_args=None):
         super().__init__()
         g = global_args or {}
         num_vars = num_vars or g.get('num_of_vals')
@@ -121,6 +138,8 @@ class CausalGraphMPGNN(nn.Module):
             raise ValueError('Invalid depth, chunk size, score budget or dropout')
         if attention_backend not in ('sdpa', 'reference'):
             raise ValueError('attention_backend must be sdpa or reference')
+        if use_temporal_graph and use_time_value_gate:
+            raise ValueError('Use temporal graphs OR legacy time-value gates, not both')
         exo = list(exogenous_var_indices if exogenous_var_indices is not None else g.get('exogenous_var_indices', []))
         fixed = list(static_var_indices if static_var_indices is not None else g.get('static_var_indices', []))
         if any(i < 0 or i >= num_vars for i in exo+fixed) or not set(fixed) <= set(exo):
@@ -128,6 +147,7 @@ class CausalGraphMPGNN(nn.Module):
         self.num_vars, self.hid_dim = num_vars, hid_dim
         self.include_future_x = include_future_x
         self.use_time_value_gate = use_time_value_gate
+        self.use_temporal_graph = use_temporal_graph
         self.register_buffer('is_exo', torch.tensor([i in exo for i in range(num_vars)]))
         self.register_buffer('is_static', torch.tensor([i in fixed for i in range(num_vars)]))
         self.time = FixedSineTime(hid_dim)
@@ -137,30 +157,41 @@ class CausalGraphMPGNN(nn.Module):
         options = dict(dim=hid_dim, heads=num_heads, dropout=dropout, chunk_size=receiver_chunk_size,
                        score_budget=attention_score_budget, backend=attention_backend,
                        checkpoint_attention=checkpoint_messages)
-        self.layers = nn.ModuleList([CausalGraphAttention(**options, time_decay=use_time_value_gate) for _ in range(n_layer)])
+        self.layers = nn.ModuleList([CausalGraphAttention(**options, time_decay=use_time_value_gate,
+            temporal_context=use_temporal_graph) for _ in range(n_layer)])
         self.fusion = DirectedPrefixMPGNN(hid_dim, dropout)
         self.query_y = CausalGraphAttention(**options)
         self.query_x = CausalGraphAttention(**options)
         self.readout = nn.Sequential(nn.Linear(hid_dim, hid_dim), nn.SiLU(), nn.Linear(hid_dim, 1))
+        self.temporal_graph = VariableTemporalGraph(hid_dim, num_heads, dropout,
+            receiver_chunk_size, attention_score_budget, checkpoint_messages) if use_temporal_graph else None
 
     def protocol(self):
-        return dict(architecture='CausalGraphMPGNN v1.7 post-softmax temporal message gates',
-            feature_operator='content-only causal QK scores; post-softmax temporal message discount without renormalization',
+        return dict(architecture='CausalGraphMPGNN v1.8 separate temporal graph and relation attention',
+            feature_operator='causal relation attention; Q/K conditioned on whole-segment variable time summaries; V=node only' if self.use_temporal_graph else 'legacy content attention',
             fusion='historical X -> historical Y ONLY; source-only MLP messages, legal-edge mean, residual MLP update',
             fusion_implementation='sorted timestamp prefix sums; no pairwise hidden features',
             decoder='future Y queries read fused history Y then time-visible history/known-future X',
             include_future_x=self.include_future_x, static_var_indices=torch.where(self.is_static)[0].tolist(),
             static='earliest baseline; unchanged as receiver; no source age penalty',
             future_x_to_historical_y=False, lag_relation=False, gru=False, no_top_k=True,
-            feature_prefix_causal=True, prefix_causal=True, auxiliary_loss=False,
+            feature_prefix_causal=not self.use_temporal_graph, prefix_causal=not self.use_temporal_graph, auxiliary_loss=False,
             time_decay=self.use_time_value_gate, time_encoding=True, history_bidirectional=False,
             time_value_gate=self.use_time_value_gate, time_key_gate=False, mpgnn_time_decay=False,
             time_decay_location='attention_message' if self.use_time_value_gate else 'none',
             attention_logit_time_bias=False, query_time_value_gate=False,
-            message_gate='alpha=softmax(QK/sqrt(d)+mask); output=sum(alpha*exp(-softplus(rate)*age)*V); no renormalization',
-            rate_initialization='per head, softplus(0)=log(2); static gate=1',
+            message_gate='alpha=softmax(QK/sqrt(d)+mask); output=sum(alpha*exp(-softplus(rate)*age)*V); no renormalization' if self.use_time_value_gate else None,
+            rate_initialization='per head, softplus(0)=log(2); static gate=1' if self.use_time_value_gate else None,
+            temporal_graph=self.use_temporal_graph,
+            temporal_graph_groups='sample x variable x segment (historical Y / historical X / known-future X)',
+            temporal_graph_edges='same-variable, same-segment; signed real timestamp differences; bidirectional',
+            temporal_graph_operator='learned per-head weights from 6 interval bases; node-value aggregation, residual FFN, masked mean',
+            temporal_graph_passes=1 if self.use_temporal_graph else 0,
+            temporal_graph_pooling='whole segment; no target-time prefix pooling',
+            temporal_context_in='feature Q/K only; concat-equivalent factored projections',
+            temporal_query_conditioning=False, future_query_prefix_causal=not self.use_temporal_graph,
             fusion_history_time_constraint=True, direct_historical_x_query=True,
-            attention_layout='chunked content-softmax and temporal message product; ungated SDPA; fixed null source',
+            attention_layout='length-bucketed same-variable time graphs; chunked relation SDPA; fixed null source',
             parameter_count=sum(p.numel() for p in self.parameters()))
 
     def forward(self, batch_value, batch_timestamp, batch_var_idx, batch_node_type=None,
@@ -192,7 +223,7 @@ class CausalGraphMPGNN(nn.Module):
         tm, im, rm, om, qm = [x.detach().cpu().tolist() for x in (times, ids, roles, observed, target)]
         fixed_ids = set(torch.where(self.is_static)[0].cpu().tolist())
         width = batch_value.shape[1]
-        groups, queries = [], []
+        groups, queries, temporal_groups = [], [], []
         for b in range(len(values)):
             hist = [tm[b][i] for i in range(width) if om[b][i] and rm[b][i] in (0, 1)]
             dst = [i for i in range(width) if qm[b][i]]
@@ -209,6 +240,11 @@ class CausalGraphMPGNN(nn.Module):
                 selected.append(i)
             for x_role in (True, False):
                 groups.append([b*width+i for i in selected if (rm[b][i] in (0, 2)) == x_role])
+            if self.use_temporal_graph:
+                by_variable_segment = {}
+                for i in selected:
+                    by_variable_segment.setdefault((im[b][i], rm[b][i]), []).append(b*width+i)
+                temporal_groups.extend(by_variable_segment.values())
             queries.append([b*width+i for i in dst])
         def plan(rows):
             length = max(map(len, rows), default=0)
@@ -219,6 +255,24 @@ class CausalGraphMPGNN(nn.Module):
         static = self.is_static[ids]
         types = self.node_type((~self.is_exo[ids]).long()+2*static.long())
         h0 = self.encoder(torch.cat((values[..., None], self.time(times)*(~static)[..., None]), -1))+self.variable(ids)
+        temporal_features = context_index = None
+        if self.use_temporal_graph:
+            # Sort by a power-of-two length bucket. No observation is truncated;
+            # short variables need not pad to the longest variable in the batch.
+            buckets = {}
+            for row in temporal_groups:
+                buckets.setdefault((len(row)-1).bit_length(), []).append(row)
+            summaries, node_to_group = [], [0]*(len(values)*width)
+            offset = 0
+            for rows in buckets.values():
+                ti, tv = plan(rows)
+                summaries.append(self.temporal_graph(h0.flatten(0, 1)[ti], times.flatten()[ti], tv))
+                for local, row in enumerate(rows):
+                    for node in row:
+                        node_to_group[node] = offset+local
+                offset += len(rows)
+            temporal_features = torch.cat(summaries) if summaries else h0.new_zeros(1, self.hid_dim)
+            context_index = torch.tensor(node_to_group, device=values.device, dtype=torch.long)[oi]
         h = h0.flatten(0, 1)[oi]
         tt = times.flatten()[oi]
         # Infinity padding maintains sorted source arrays for prefix search.
@@ -226,7 +280,9 @@ class CausalGraphMPGNN(nn.Module):
         st = static.flatten()[oi] & ov
         ty = types.flatten(0, 1)[oi]
         for layer in self.layers:
-            h = layer(h, h, tt, tt, ov, ov, ty, ty, st, st)
+            h = layer(h, h, tt, tt, ov, ov, ty, ty, st, st,
+                      temporal_features=temporal_features, query_context_index=context_index,
+                      memory_context_index=context_index)
         hx, hy = h[0::2], h[1::2]
         xt, yt = sorted_times[0::2], tt[1::2]
         xv, yv = ov[0::2], ov[1::2]

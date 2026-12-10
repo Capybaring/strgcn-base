@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run post-softmax temporal message gates and original prefix MPGNN."""
+"""Run separate variable time graphs, conditioned relation attention and prefix MPGNN."""
 import argparse
 import csv
 import json
@@ -23,8 +23,10 @@ def main():
     parser.add_argument('--device', default='cpu')
     parser.add_argument('--input-mode', choices=['FullExo', 'HistExo', 'NoExo'], default='FullExo')
     parser.add_argument('--compare-exogenous', action='store_true')
-    parser.add_argument('--time-value-gate', action=argparse.BooleanOptionalAction, default=True,
-                        help='Post-softmax temporal message gate (default on); no renormalization')
+    parser.add_argument('--temporal-graph', action=argparse.BooleanOptionalAction, default=True,
+                        help='Same-variable time graphs condition relation Q/K (default on)')
+    parser.add_argument('--time-value-gate', action=argparse.BooleanOptionalAction, default=False,
+                        help='Legacy post-softmax gate; requires --no-temporal-graph')
     parser.add_argument('--epochs', type=int, default=50)
     parser.add_argument('--batch-size', type=int)
     parser.add_argument('--seed', type=int, default=3407)
@@ -39,6 +41,8 @@ def main():
     parser.add_argument('--no-checkpoint', action='store_true',
                         help='Trade more memory for less backward recomputation')
     args = parser.parse_args()
+    if args.temporal_graph and args.time_value_gate:
+        parser.error('Temporal graphs replace time-value gates; select only one')
     if args.profile_steps < 0:
         parser.error('profile-steps must be nonnegative')
     for value in (args.epochs, args.layers, args.chunk_size, args.batch_size, args.max_samples_per_split):
@@ -52,15 +56,18 @@ def main():
     modes = ['FullExo', 'NoExo'] if args.compare_exogenous else [args.input_mode]
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
-    manifest = dict(model='CausalGraphMPGNN', architecture_version='causal_graph_mpgnn_v1_7_time_value_gate',
-        execution_version='post_softmax_gate_prefix_mpgnn_v1', time_decay=args.time_value_gate,
+    manifest = dict(model='CausalGraphMPGNN', architecture_version='causal_graph_mpgnn_v1_8_temporal_relation_graphs',
+        execution_version='variable_segment_time_graph_qk_prefix_mpgnn_v1', temporal_graph=args.temporal_graph,
+        temporal_graph_pooling='whole-variable-segment mean; no prefix summaries' if args.temporal_graph else None,
+        temporal_features_in='feature Q/K only' if args.temporal_graph else None,
+        strict_prefix_causal=not args.temporal_graph, time_decay=args.time_value_gate,
         time_decay_location='attention_message' if args.time_value_gate else 'none', time_value_gate=args.time_value_gate,
         arguments={k: str(v) if isinstance(v, Path) else v for k,v in vars(args).items()},
         commit=subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
         diagnostic=bool(args.small_model or args.max_samples_per_split or args.epochs < 50),
         run_order=[dict(input_mode=m, dataset=d) for m in modes for d in args.datasets],
         relation_estimator=None,
-        causal_protocol='within-role causal attention; time-constrained historical X->Y prefix fusion; historical/known-future X query',
+        causal_protocol='direct attention/fusion/query time masks retained; whole-segment time summaries may carry later observations' if args.temporal_graph else 'within-role causal attention; time-constrained historical X->Y prefix fusion; historical/known-future X query',
         static_metadata='baseline IDs from dataset packet',
         loss='existing masked/variable-macro MSE, no auxiliary terms')
     (output/'manifest.json').write_text(json.dumps(manifest, indent=2))
@@ -82,7 +89,7 @@ def main():
                 data['data_processor_params']['max_samples_per_split' if records else 'max_windows_per_split'] = args.max_samples_per_split
             params = config['model_config']['model_params']
             params.update(n_layer=args.layers, receiver_chunk_size=args.chunk_size, include_future_x=mode == 'FullExo',
-                          use_time_value_gate=args.time_value_gate)
+                          use_time_value_gate=args.time_value_gate, use_temporal_graph=args.temporal_graph)
             params['checkpoint_messages'] = args.checkpoint and not args.no_checkpoint
             if args.small_model:
                 params.update(hid_dim=8, num_heads=2, dropout=0.)
