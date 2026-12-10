@@ -19,9 +19,6 @@ def main():
     p.add_argument('--batch-size',type=int,default=1)
     p.add_argument('--history-points',type=int,default=24)
     p.add_argument('--repeats',type=int,default=3)
-    p.add_argument('--variants',nargs='+',choices=['graph_only_no_r','decay_mpgnn_v2','causal_graph_mpgnn',
-        'content_only','time_value_gate','temporal_graph_qk'],
-        default=['graph_only_no_r','decay_mpgnn_v2','causal_graph_mpgnn'])
     p.add_argument('--output',type=Path)
     args=p.parse_args()
     if min(args.batch_size,args.history_points,args.repeats)<1:p.error('Positive sizes required')
@@ -41,11 +38,7 @@ def main():
         use_association=False,selection_top_k=None,memory_level='observation',decoder_association=False,
         use_variable_bias=False,use_time_bias=False,checkpoint_attention=True)),
         ('decay_mpgnn_v2',DecayMPGNN,dict(receiver_chunk_size=64,checkpoint_messages=True)),
-        ('causal_graph_mpgnn',CausalGraphMPGNN,dict(receiver_chunk_size=256,checkpoint_messages=False)),
-        ('content_only',CausalGraphMPGNN,dict(use_temporal_graph=False,use_time_value_gate=False)),
-        ('time_value_gate',CausalGraphMPGNN,dict(use_temporal_graph=False,use_time_value_gate=True)),
-        ('temporal_graph_qk',CausalGraphMPGNN,dict(use_temporal_graph=True,use_time_value_gate=False))]
-    variants=[v for v in variants if v[0] in args.variants]
+        ('causal_graph_mpgnn',CausalGraphMPGNN,dict(receiver_chunk_size=256,checkpoint_messages=False))]
     result=dict(torch=torch.__version__,device=str(device),gpu=torch.cuda.get_device_name(device) if device.type=='cuda' else None,
         synthetic=True,batch_size=args.batch_size,history_points=n,observed_nodes_per_sample=int((roles!=3).sum()),
         query_nodes_per_sample=int((roles==3).sum()),
@@ -67,8 +60,7 @@ def main():
         print(name,result['timings'][name]['median_ms'],flush=True)
         del m
         if device.type=='cuda':torch.cuda.empty_cache()
-    if {'decay_mpgnn_v2','causal_graph_mpgnn'} <= result['timings'].keys():
-        result['speedup_vs_decay_v2']=result['timings']['decay_mpgnn_v2']['median_ms']/result['timings']['causal_graph_mpgnn']['median_ms']
+    result['speedup_vs_decay_v2']=result['timings']['decay_mpgnn_v2']['median_ms']/result['timings']['causal_graph_mpgnn']['median_ms']
     rendered=json.dumps(result,indent=2)
     if args.output:
         args.output.parent.mkdir(parents=True,exist_ok=True);args.output.write_text(rendered+'\n')

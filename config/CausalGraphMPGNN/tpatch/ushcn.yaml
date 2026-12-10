@@ -28,8 +28,6 @@ model_config:
     receiver_chunk_size: 256
     include_future_x: true
     attention_backend: sdpa
-    use_temporal_graph: true
-    use_time_value_gate: false
     checkpoint_messages: false
     attention_score_budget: 4194304
 train_config:
