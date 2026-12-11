@@ -3,12 +3,15 @@
 
 ## 三路 MPGNN 对照版本
 
+当前模型和三个不规则基线默认 USHCN batch size=192，其它三个记录数据集为32。
+批量命令不再统一设置 `BATCH_SIZE=32`；已导出该变量时先 `unset BATCH_SIZE`。
+
 新增 TripleMPGNN：X、Y 两路特征图注意力替换为各自独立的因果 MPGNN，
 保留历史 X→历史 Y 的融合 MPGNN；预测端的两次查询注意力不变。
 默认关闭 DCF 和时间衰减，默认跑四个数据集、最多50轮、保留早停。
 
 ```bash
-INPUT_MODE=FullExo LAG_DCF=0 BATCH_SIZE=32 bash scripts/run_triple_mpgnn.sh records --device cuda:2
+INPUT_MODE=FullExo LAG_DCF=0 bash scripts/run_triple_mpgnn.sh records --device cuda:2
 ```
 
 详情见 [结构与运行命令](docs/TRIPLE_MPGNN_zh.md)。原模型和入口保留。
@@ -24,7 +27,7 @@ X/Y 两路分别采用因果图注意力；随后仅用不晚于接收节点的�
 截至目标时刻可见的历史/已知未来 X。默认最多50轮，早停保留；矩阵元素是滞后时间，不是神经关系强度。
 
 ```bash
-LAG_DCF=1 TIME_DECAY=0 PROFILE_STEPS=5 BATCH_SIZE=32 bash scripts/run_causal_graph_mpgnn.sh --device cuda:2
+LAG_DCF=1 TIME_DECAY=0 PROFILE_STEPS=5 bash scripts/run_causal_graph_mpgnn.sh --device cuda:2
 ```
 
 数据和指标协议保持原设置，结果写入独立目录。详见 [结构、效率和主目录命令](docs/CAUSAL_GRAPH_MPGNN_zh.md)。
@@ -41,7 +44,7 @@ backbone; only Y is supervised (native mTAND KL retained). See the
 [interpolation rules and run guide (中文)](docs/DAG_MLP_LINEAR_zh.md).
 
 ```bash
-BATCH_SIZE=32 bash scripts/run_dag_mlp_linear.sh all records --device cuda:0
+bash scripts/run_dag_mlp_linear.sh all records --device cuda:0
 ```
 
 ### Native backbones with known future X and output-time X→Y restriction
@@ -54,7 +57,7 @@ are retained. Queries sharing an X prefix reuse an encoding. See the
 [implementation and run guide (中文)](docs/NATIVE_FUTURE_BACKBONES_zh.md).
 
 ```bash
-BATCH_SIZE=32 bash scripts/run_native_future_backbones.sh all records --device cuda:0
+bash scripts/run_native_future_backbones.sh all records --device cuda:0
 ```
 
 This runs the three backbones on the four record datasets, excluding DIST.

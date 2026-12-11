@@ -40,19 +40,21 @@ Y_hat(t)  = NativeBackbone(Y_history, X_view(t); query=t)[Y channels]
 
 ## 运行
 
+默认 batch size：USHCN=192，Activity/MIMIC/PhysioNet=32。批量运行时不要设置 `BATCH_SIZE=32`；如环境中已导出该变量，先执行 `unset BATCH_SIZE`。显式设置 `BATCH_SIZE` 仍可覆盖所有所选数据集，用于有意的批大小消融。
+
 三个 Backbone 顺序运行 Activity、MIMIC、PhysioNet、USHCN，共 12 组；不包含 DIST：
 
 ```bash
-BATCH_SIZE=32 bash scripts/run_native_future_backbones.sh all records --device cuda:0
+bash scripts/run_native_future_backbones.sh all records --device cuda:0
 ```
 
 单独选择 Backbone 或数据集：
 
 ```bash
-BATCH_SIZE=32 bash scripts/run_native_future_backbones.sh tpatchgnn records --device cuda:0
-BATCH_SIZE=32 bash scripts/run_native_future_backbones.sh hipatch records --device cuda:0
-BATCH_SIZE=32 bash scripts/run_native_future_backbones.sh mtand records --device cuda:0
-BATCH_SIZE=32 bash scripts/run_native_future_backbones.sh all activity --device cuda:0
+bash scripts/run_native_future_backbones.sh tpatchgnn records --device cuda:0
+bash scripts/run_native_future_backbones.sh hipatch records --device cuda:0
+bash scripts/run_native_future_backbones.sh mtand records --device cuda:0
+bash scripts/run_native_future_backbones.sh all activity --device cuda:0
 ```
 
 默认 seed=3407、30 epochs、原有验证集早停；可设置 `SEED`、`EPOCHS`、`PYTHON`、

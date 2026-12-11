@@ -6,6 +6,7 @@ if [[ "${1:-}" == --help || "${1:-}" == -h ]]; then
   echo 'INPUT_MODE=FullExo|HistExo|NoExo|compare; DRY_RUN=1 only writes configurations.'
   echo 'Default LAG_DCF=1: one classical historical DCF peak-lag matrix/sample guides MPGNN; LAG_DCF=0 restores the original mean.'
   echo 'TIME_DECAY=0 (default); EPOCHS=50; DCF_BINS=17 DCF_MAX_LAG_FRACTION=0.5 DCF_MIN_PAIRS=5 LAG_STRENGTH=0.5.'
+  echo 'Default dataset batch sizes: USHCN=192, others=32. Explicit BATCH_SIZE overrides all selected datasets.'
   echo 'PROFILE_STEPS=5 prints the first five batch timings; CHECKPOINT_MESSAGES=1 enables attention recomputation.'
   exit 0
 fi

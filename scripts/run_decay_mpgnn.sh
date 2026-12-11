@@ -5,6 +5,7 @@ if [[ "${1:-}" == --help || "${1:-}" == -h ]]; then
   echo 'Usage: bash scripts/run_decay_mpgnn.sh [records|activity|mimic|physionet|ushcn|processed-dataset] [--device cuda:2]'
   echo 'INPUT_MODE=FullExo|HistExo|NoExo|compare; DRY_RUN=1 only writes configurations.'
   echo 'Both streams: decay memory + causal MPGNN, including cross-variable X edges.'
+  echo 'Fusion: X->Y routed graph attention. Default batches: USHCN=192, other records=32; explicit BATCH_SIZE overrides them.'
   echo 'PROFILE_STEPS=5 prints the first five batch timings; CHECKPOINT_MESSAGES=0 disables recomputation.'
   exit 0
 fi

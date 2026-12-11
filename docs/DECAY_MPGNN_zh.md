@@ -25,7 +25,8 @@ DRY_RUN=1 bash scripts/run_decay_mpgnn.sh records --device cuda:2
 ```
 
 默认 30 epochs、早停 5、seed=3407、D=32、4 heads、1 层路内 MPGNN。
-record 默认 batch=32，processed 沿用对应旧配置的 batch 和任务长度。每次创建新目录
+record 默认 batch：USHCN=192，Activity/MIMIC/PhysioNet=32；不设置 BATCH_SIZE 时直接继承各数据集配置。
+如已导出 BATCH_SIZE=32，先执行 unset BATCH_SIZE。processed 沿用对应旧配置的 batch 和任务长度。每次创建新目录
 `results/decay_mpgnn_<INPUT_MODE>/<时间戳>_<PID>/`，保留配置、manifest、日志、checkpoint、
 预测、mask、变量/窗口索引、评价协议和汇总。`RUN_DIR` 可指定不存在的输出根目录。
 
@@ -33,6 +34,20 @@ record 默认 batch=32，processed 沿用对应旧配置的 batch 和任务长�
 `PROCESSED_DATA_ROOT`（默认 `data/processed`）、`BATCH_SIZE`、`EDGE_CHUNK`（默认64）、
 `LAYERS`、`EPOCHS`、`SEED`。chunk 是执行分块，不裁剪时间邻域。
 全部 Python 参数见 `python scripts/run_decay_mpgnn.py --help`。
+
+在服务器主目录运行 MPGNN 特征提取 + 图注意力融合版本，全部四个数据集、最多50轮：
+
+```bash
+cd /home/ybhuo/hq/STRGCN
+git pull --ff-only strgcn-base master
+unset BATCH_SIZE
+
+TPATCH_DATA_ROOT=/home/ybhuo/hq/STRGCN/data/tpatch-data \
+INPUT_MODE=FullExo EPOCHS=50 PROFILE_STEPS=5 CHECKPOINT_MESSAGES=1 \
+bash scripts/run_decay_mpgnn.sh records --device cuda:2
+```
+
+该旧版本包含 GRU 式时间衰减记忆和神经关系矩阵，不使用新版本的 LAG_DCF / TIME_DECAY 开关。
 
 ## 数据流与节点信息
 

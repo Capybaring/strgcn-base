@@ -46,6 +46,8 @@
 
 ## 主目录运行
 
+默认 batch size：USHCN=192，Activity/MIMIC/PhysioNet=32。批量运行时不要设置 `BATCH_SIZE=32`；如环境中已导出该变量，先执行 `unset BATCH_SIZE`。显式设置 `BATCH_SIZE` 仍可覆盖所有所选数据集，用于有意的批大小消融。
+
 已有数据位于 `/home/ybhuo/hq/STRGCN/data`，原训练环境内执行：
 
 ```bash
@@ -53,7 +55,7 @@ cd /home/ybhuo/hq/STRGCN
 git pull --ff-only strgcn-base master
 
 TPATCH_DATA_ROOT=/home/ybhuo/hq/STRGCN/data/tpatch-data \
-INPUT_MODE=FullExo LAG_DCF=0 TIME_DECAY=0 BATCH_SIZE=32 PROFILE_STEPS=5 \
+INPUT_MODE=FullExo LAG_DCF=0 TIME_DECAY=0 PROFILE_STEPS=5 \
 bash scripts/run_causal_graph_mpgnn.sh --device cuda:2
 ```
 

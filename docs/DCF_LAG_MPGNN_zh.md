@@ -96,6 +96,8 @@ peak_pairs = diagnostics['peak_pairs']
 
 ## 运行和对照
 
+默认 batch size：USHCN=192，Activity/MIMIC/PhysioNet=32。批量运行时不要设置 `BATCH_SIZE=32`；如环境中已导出该变量，先执行 `unset BATCH_SIZE`。显式设置 `BATCH_SIZE` 仍可覆盖所有所选数据集，用于有意的批大小消融。
+
 代码同步后，在服务器原环境执行（默认四数据集、最多50轮、保留早停）：
 
 ```bash
@@ -103,7 +105,7 @@ cd /home/ybhuo/hq/STRGCN
 git pull --ff-only strgcn-base master
 
 TPATCH_DATA_ROOT=/home/ybhuo/hq/STRGCN/data/tpatch-data \
-INPUT_MODE=FullExo LAG_DCF=1 TIME_DECAY=0 EPOCHS=50 BATCH_SIZE=32 PROFILE_STEPS=5 \
+INPUT_MODE=FullExo LAG_DCF=1 TIME_DECAY=0 EPOCHS=50 PROFILE_STEPS=5 \
 bash scripts/run_causal_graph_mpgnn.sh --device cuda:2
 ```
 

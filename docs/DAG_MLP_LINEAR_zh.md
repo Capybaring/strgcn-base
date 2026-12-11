@@ -37,18 +37,20 @@ x_query = x_left + (tau-t_left)/(t_right-t_left) * (x_right-x_left)
 
 ## 运行
 
+默认 batch size：USHCN=192，Activity/MIMIC/PhysioNet=32。批量运行时不要设置 `BATCH_SIZE=32`；如环境中已导出该变量，先执行 `unset BATCH_SIZE`。显式设置 `BATCH_SIZE` 仍可覆盖所有所选数据集，用于有意的批大小消融。
+
 三个 Backbone、Activity/MIMIC/PhysioNet/USHCN 四个数据集，共 12 组，默认不运行 DIST：
 
 ```bash
-BATCH_SIZE=32 bash scripts/run_dag_mlp_linear.sh all records --device cuda:0
+bash scripts/run_dag_mlp_linear.sh all records --device cuda:0
 ```
 
 单独运行：
 
 ```bash
-BATCH_SIZE=32 bash scripts/run_dag_mlp_linear.sh tpatchgnn records --device cuda:0
-BATCH_SIZE=32 bash scripts/run_dag_mlp_linear.sh hipatch records --device cuda:0
-BATCH_SIZE=32 bash scripts/run_dag_mlp_linear.sh mtand records --device cuda:0
+bash scripts/run_dag_mlp_linear.sh tpatchgnn records --device cuda:0
+bash scripts/run_dag_mlp_linear.sh hipatch records --device cuda:0
+bash scripts/run_dag_mlp_linear.sh mtand records --device cuda:0
 ```
 
 默认 seed=3407、30 epochs、原有早停；支持 `EPOCHS`、`SEED`、`PYTHON`、

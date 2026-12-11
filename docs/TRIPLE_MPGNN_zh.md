@@ -42,6 +42,8 @@ CHECKPOINT_MESSAGES=1 仅影响查询注意力的重算，前缀 MPGNN 不需要
 
 ## 主目录运行
 
+默认 batch size：USHCN=192，Activity/MIMIC/PhysioNet=32。批量运行时不要设置 `BATCH_SIZE=32`；如环境中已导出该变量，先执行 `unset BATCH_SIZE`。显式设置 `BATCH_SIZE` 仍可覆盖所有所选数据集，用于有意的批大小消融。
+
 代码同步后，使用现有数据目录运行全部四个数据集：
 
 ```bash
@@ -50,7 +52,7 @@ git pull --ff-only strgcn-base master
 
 TPATCH_DATA_ROOT=/home/ybhuo/hq/STRGCN/data/tpatch-data \
 INPUT_MODE=FullExo LAG_DCF=0 TIME_DECAY=0 \
-EPOCHS=50 BATCH_SIZE=32 PROFILE_STEPS=5 \
+EPOCHS=50 PROFILE_STEPS=5 \
 bash scripts/run_triple_mpgnn.sh records --device cuda:2
 ```
 
