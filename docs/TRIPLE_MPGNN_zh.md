@@ -126,3 +126,54 @@ python scripts/benchmark_causal_graph_mpgnn.py --device cuda:2 --batch-size 32 \
 
 测试覆盖非均匀 attention 对稠密参考的输出/梯度、初始均值等价、Q/K梯度、时间方向、模式与四个数据集微型训练。
 CPU 合成结果记录于 `reports/attention_aggregation_cpu_b32.json`；不代表真实数据 GPU 性能或预测精度。
+
+## 三路均值 MPGNN：2025、2026、2027 多 seed 实验
+
+独立入口：`scripts/run_triple_mpgnn_multiseed.sh` / `.py`。
+复用原 TripleMPGNN 均值版本，不改变算子公式：固定一层 X 特征 MPGNN、一层 Y 特征 MPGNN、
+一层历史 X→历史 Y 融合 MPGNN，均值聚合；DCF 和时间衰减关闭；查询注意力保持原样。
+本入口固定三个训练 seed：2025、2026、2027。数据划分仍固定 split_seed=42，避免把划分变化混入初始化对比。
+固定使用各数据集模板批大小：USHCN=192，其它三个=32；最多50轮，保留原早停。
+旧环境变量 SEED、BATCH_SIZE、LAYERS、FUSION_AGGREGATION、LAG_DCF、TIME_DECAY 不改变本入口的固定方案。
+
+```bash
+cd /home/ybhuo/hq/STRGCN
+git pull --ff-only strgcn-base master
+
+TPATCH_DATA_ROOT=/home/ybhuo/hq/STRGCN/data/tpatch-data \
+INPUT_MODE=FullExo EPOCHS=50 JOBS=3 PROFILE_STEPS=5 \
+bash scripts/run_triple_mpgnn_multiseed.sh records --device cuda:2
+```
+
+一次启动三个 seed 进程，共享指定 GPU；每个进程依次运行 Activity、MIMIC、PhysioNet、USHCN，
+总计12次独立训练。三个进程同时驻留会增加显存需求，显存不足时将 JOBS=3 改为 JOBS=1，
+依旧是一条命令完成全部 seed。并行争用会影响耗时，因此此运行方式不用于单模型速度比较。
+
+输出目录：
+
+```text
+results/triple_mpgnn_mean_seeds_2025_2026_2027_FullExo/<时间戳_PID>/
+  manifest.json
+  seed_status.json
+  seed_2025.log
+  seed_2026.log
+  seed_2027.log
+  seed_2025/FullExo/<dataset>/{config.yaml,run.log,checkpoints/,results/}
+  seed_2026/FullExo/<dataset>/...
+  seed_2027/FullExo/<dataset>/...
+  summary_all_seeds.json
+  summary_mean_std.json
+  summary_mean_std.csv
+```
+
+汇总记录每个 seed 的 MSE/MAE，以及各数据集跨 seed 的均值和样本标准差（ddof=1）。
+缺失或失败 seed 会标记 complete=false 并返回非零退出码；可在对应 seed 日志中定位错误。
+各 seed 子目录仍有原单 seed 的 summary.json/csv。DRY_RUN=1 只生成12份配置，不训练、不计算指标汇总。
+INPUT_MODE=NoExo / HistExo 仍可选择；records 可替换成单个数据集。既有单 seed 入口保持原样。
+
+```bash
+python -m pytest -q tests/test_triple_mpgnn_multiseed.py
+```
+
+验证覆盖12份配置、历史环境变量隔离、串行/并行入口、三个 seed × 四数据集微型训练与指标汇总。
+微型合成数据仅验证运行正确性，不代表真实数据精度。

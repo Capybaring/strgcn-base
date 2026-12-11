@@ -6,6 +6,8 @@
 当前模型和三个不规则基线默认 USHCN batch size=192，其它三个记录数据集为32。
 批量命令不再统一设置 `BATCH_SIZE=32`；已导出该变量时先 `unset BATCH_SIZE`。
 
+新增三路均值 MPGNN 多 seed 入口：`bash scripts/run_triple_mpgnn_multiseed.sh records --device cuda:2`，固定训练 seed=2025/2026/2027，默认三进程并行，USHCN batch=192、其它=32；保存各 seed 结果和均值/标准差。详见 [多 seed 说明](docs/TRIPLE_MPGNN_zh.md#三路均值-mpgnn202520262027-多-seed-实验)。
+
 TripleMPGNN 新增仅融合层 attention 聚合消融：`FUSION_AGGREGATION=attention`；保留消息/更新 MLP 和两路均值特征 MPGNN，详见 [说明](docs/TRIPLE_MPGNN_zh.md#仅替换融合聚合权重的-attention-消融)。原均值入口默认不变。
 
 新增 TripleMPGNN：X、Y 两路特征图注意力替换为各自独立的因果 MPGNN，
