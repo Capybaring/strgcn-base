@@ -33,6 +33,8 @@ def main(model_name='CausalGraphMPGNN'):
     parser.add_argument('--lag-strength', type=float, default=.5)
     parser.add_argument('--lag-bandwidth-bins', type=float, default=1.)
     parser.add_argument('--epochs', type=int, default=50)
+    parser.add_argument('--fusion-aggregation', choices=['mean', 'attention'], default='mean',
+                        help='TripleMPGNN fusion only: retain message/update MLPs and learn neighbor weights')
     parser.add_argument('--batch-size', type=int)
     parser.add_argument('--seed', type=int, default=3407)
     parser.add_argument('--layers', type=int, default=1)
@@ -46,6 +48,8 @@ def main(model_name='CausalGraphMPGNN'):
     parser.add_argument('--no-checkpoint', action='store_true',
                         help='Trade more memory for less backward recomputation')
     args = parser.parse_args()
+    if args.fusion_aggregation == 'attention' and (model_name != 'TripleMPGNN' or args.dcf_lag):
+        parser.error('Attention aggregation requires TripleMPGNN with DCF disabled')
     if model_name=='TripleMPGNN' and args.time_decay:
         parser.error('TripleMPGNN has no time-decay operator')
     if args.dcf_bins < 2 or args.dcf_min_pairs < 1 or args.dcf_min_observations < 2:
@@ -79,6 +83,12 @@ def main(model_name='CausalGraphMPGNN'):
         causal_protocol='direct edge masks retained; lag estimated from complete history at forecast origin, not per-receiver prefixes' if args.dcf_lag else ('within-role causal MPGNN; time-constrained historical X->Y prefix fusion; historical/known-future X query attention' if model_name=='TripleMPGNN' else 'within-role causal attention; time-constrained historical X->Y prefix fusion; historical/known-future X query'),
         static_metadata='baseline IDs from dataset packet',
         loss='existing masked/variable-macro MSE, no auxiliary terms')
+    if model_name == 'TripleMPGNN':
+        manifest['fusion_aggregation'] = args.fusion_aggregation
+        if args.fusion_aggregation == 'attention':
+            manifest.update(architecture_version='triple_mpgnn_attention_aggregation_v1',
+                execution_version='prefix_mean_features_chunked_attention_weighted_fusion_v1',
+                causal_protocol='within-role causal mean MPGNN; time-constrained historical X->Y attention-weighted MPGNN; unchanged historical/known-future X query')
     (output/'manifest.json').write_text(json.dumps(manifest, indent=2))
     rows = []
     for mode in modes:
@@ -103,6 +113,8 @@ def main(model_name='CausalGraphMPGNN'):
                           dcf_min_pairs=args.dcf_min_pairs, dcf_min_observations=args.dcf_min_observations,
                           lag_strength=args.lag_strength, lag_bandwidth_bins=args.lag_bandwidth_bins)
             params['checkpoint_messages'] = args.checkpoint and not args.no_checkpoint
+            if model_name == 'TripleMPGNN':
+                params['fusion_aggregation'] = args.fusion_aggregation
             if args.small_model:
                 params.update(hid_dim=8, num_heads=2, dropout=0.)
             train = config['train_config']

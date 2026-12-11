@@ -1,11 +1,12 @@
 """Independent causal MPGNN feature streams for X/Y, then directed X->Y MPGNN.
 
 Query attention stays unchanged. No GRU or time decay. DCF is optional and off
-by default; feature and fusion messages use the original source-only MLP mean.
+by default. Fusion optionally learns attention weights over the original MLP messages.
 """
 import torch
 from torch import nn
 from .CausalGraphMPGNN import CausalGraphMPGNN, DirectedPrefixMPGNN
+from .AttentionAggregateMPGNN import AttentionAggregateMPGNN
 
 
 class RolePrefixMPGNN(nn.Module):
@@ -32,10 +33,18 @@ class RolePrefixMPGNN(nn.Module):
 
 
 class TripleMPGNN(CausalGraphMPGNN):
-    def __init__(self, *args, use_dcf_lag=False, use_time_decay=False, **kwargs):
+    def __init__(self, *args, use_dcf_lag=False, use_time_decay=False, fusion_aggregation='mean', **kwargs):
+        if fusion_aggregation not in ('mean','attention'):
+            raise ValueError('fusion_aggregation must be mean or attention')
+        if fusion_aggregation=='attention' and use_dcf_lag:
+            raise ValueError('Attention aggregation ablation does not combine with DCF')
         if use_time_decay:
             raise ValueError('TripleMPGNN has no time-decay operator; use_time_decay must be false')
         super().__init__(*args, use_dcf_lag=use_dcf_lag, use_time_decay=False, **kwargs)
+        self.fusion_aggregation = fusion_aggregation
+        if fusion_aggregation=='attention':
+            self.fusion = AttentionAggregateMPGNN(self.fusion, self.hid_dim,
+                self.query_y.backend, self.query_y.checkpoint_attention)
 
     def build_feature_layers(self, depth, options, time_decay):
         return nn.ModuleList([RolePrefixMPGNN(options['dim'], options['dropout']) for _ in range(depth)])
@@ -51,4 +60,14 @@ class TripleMPGNN(CausalGraphMPGNN):
             query_attention=True, query_attention_blocks=2,
             checkpoint_scope='query attention only; prefix MPGNNs do not require attention recomputation',
             attention_layout='query-only chunked SDPA; X/Y feature propagation uses prefix MPGNN')
+        result['fusion_aggregation'] = self.fusion_aggregation
+        if self.fusion_aggregation=='attention':
+            result.update(architecture='TripleMPGNN attention-aggregation ablation: fusion weights only',
+                fusion='historical X->Y; original source MLP and concatenation update MLP; single-head attention aggregation',
+                fusion_implementation='chunked attention(Q(receiver),K(source),V=original nonlinear messages); no output projection',
+                fusion_attention_initialization='Q=0, K=random; uniform legal-neighbor weights initially',
+                fusion_null_source='empty neighborhoods only; no null competition with real neighbors',
+                feature_fusion_implementation='prefix-mean feature MPGNNs; attention-weighted fusion MPGNN',
+                checkpoint_scope='fusion aggregation and query attention',
+                attention_layout='single-head scalar edge weights in fusion; unchanged query attention')
         return result

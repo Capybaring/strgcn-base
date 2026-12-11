@@ -19,7 +19,7 @@ def main():
     p.add_argument('--batch-size',type=int,default=1)
     p.add_argument('--history-points',type=int,default=24)
     p.add_argument('--repeats',type=int,default=3)
-    p.add_argument('--variants',nargs='+',choices=['graph_only_no_r','decay_mpgnn_v2','causal_graph_mpgnn','no_lag','dcf_lag','triple_mpgnn'],
+    p.add_argument('--variants',nargs='+',choices=['graph_only_no_r','decay_mpgnn_v2','causal_graph_mpgnn','no_lag','dcf_lag','triple_mpgnn','triple_attention_aggregation'],
         default=['graph_only_no_r','decay_mpgnn_v2','causal_graph_mpgnn'])
     p.add_argument('--output',type=Path)
     args=p.parse_args()
@@ -43,7 +43,8 @@ def main():
         ('causal_graph_mpgnn',CausalGraphMPGNN,dict(receiver_chunk_size=256,checkpoint_messages=False)),
         ('no_lag',CausalGraphMPGNN,dict(use_dcf_lag=False)),
         ('dcf_lag',CausalGraphMPGNN,dict(use_dcf_lag=True)),
-        ('triple_mpgnn',TripleMPGNN,dict(use_dcf_lag=False))]
+        ('triple_mpgnn',TripleMPGNN,dict(use_dcf_lag=False)),
+        ('triple_attention_aggregation',TripleMPGNN,dict(use_dcf_lag=False,fusion_aggregation='attention'))]
     variants=[v for v in variants if v[0] in args.variants]
     result=dict(torch=torch.__version__,device=str(device),gpu=torch.cuda.get_device_name(device) if device.type=='cuda' else None,
         synthetic=True,batch_size=args.batch_size,history_points=n,observed_nodes_per_sample=int((roles!=3).sum()),

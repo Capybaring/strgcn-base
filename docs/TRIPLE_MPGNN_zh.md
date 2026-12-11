@@ -79,3 +79,50 @@ python scripts/benchmark_causal_graph_mpgnn.py --device cuda:2 --batch-size 32 \
 静态基线、padding、变长 batch、NoExo/HistExo、默认四数据集/50轮和 record/processed 完整微型训练。
 旧模型数学、DCF 和 CLI 回归继续保留。CPU 合成对照记录在 reports/triple_mpgnn_cpu_b32.json。
 基准不含数据、optimizer 和验证，不作为真实 GPU 耗时或预测精度证据。
+
+
+## 仅替换融合聚合权重的 attention 消融
+
+`FUSION_AGGREGATION=attention` 只将第三路历史 X→历史 Y 融合的均值改为学习加权聚合。
+两路特征 MPGNN、原消息 MLP、拼接更新 MLP、查询注意力均保留。默认仍为 `mean`，可运行原基线。
+
+融合计算为：
+
+- `r_i = LN(y_i + type_i)`，`s_j = LN(x_j + type_j)`。
+- `m_j = MLP_msg(s_j)`，沿用原来源消息。
+- `alpha_ij = softmax_j((W_Q r_i)^T (W_K s_j) / sqrt(D))`。
+- `a_i = sum_j alpha_ij m_j`，只对历史 X 且 `t_j <= t_i` 的合法来源归一化。
+- `y_i_new = y_i + Drop(MLP_upd([r_i || a_i]))`，沿用原拼接更新。
+
+采用单头标量边权，Q=0、K随机初始化，起点精确对应合法来源均匀加权，Q能获得梯度。
+不新增 V/输出投影或 FFN；零来源仅用于空邻域数值稳定，不与真实来源竞争。
+空邻域保持 Y 不变。DCF 与本消融不能同时开启；时间衰减保持关闭。
+
+计算使用分块 SDPA，不构造边×隐藏维度张量。学习的接收端相关权重不能再用前缀和计算，
+融合复杂度从线性前缀聚合变为 O(B*N_Y*N_X*D)，可能比原均值版本更慢。
+`CHECKPOINT_MESSAGES=1` 可减少融合和查询 attention 的激活存储，代价是反向重算。
+
+```bash
+cd /home/ybhuo/hq/STRGCN
+git pull --ff-only strgcn-base master
+unset BATCH_SIZE
+TPATCH_DATA_ROOT=/home/ybhuo/hq/STRGCN/data/tpatch-data \
+FUSION_AGGREGATION=attention INPUT_MODE=FullExo LAG_DCF=0 TIME_DECAY=0 \
+EPOCHS=50 PROFILE_STEPS=5 \
+bash scripts/run_triple_mpgnn.sh records --device cuda:2
+```
+
+默认跑四个数据集；USHCN batch=192，其它三个=32，最多50轮，保留早停。
+输出：`results/triple_mpgnn_attention_aggregation_no_time_decay_FullExo/<时间戳_PID>/FullExo/<dataset>/`。
+旧均值基线输出路径不变。attention 新增 Q/K 参数，应独立训练。
+
+验证：
+
+```bash
+python -m pytest -q tests/test_attention_aggregate_mpgnn.py tests/test_triple_mpgnn.py tests/test_causal_graph_mpgnn.py tests/test_dcf_lag.py
+python scripts/benchmark_causal_graph_mpgnn.py --device cuda:2 --batch-size 32 \
+  --variants triple_mpgnn triple_attention_aggregation --output /tmp/attention_aggregation_cuda_b32.json
+```
+
+测试覆盖非均匀 attention 对稠密参考的输出/梯度、初始均值等价、Q/K梯度、时间方向、模式与四个数据集微型训练。
+CPU 合成结果记录于 `reports/attention_aggregation_cpu_b32.json`；不代表真实数据 GPU 性能或预测精度。

@@ -6,6 +6,8 @@
 当前模型和三个不规则基线默认 USHCN batch size=192，其它三个记录数据集为32。
 批量命令不再统一设置 `BATCH_SIZE=32`；已导出该变量时先 `unset BATCH_SIZE`。
 
+TripleMPGNN 新增仅融合层 attention 聚合消融：`FUSION_AGGREGATION=attention`；保留消息/更新 MLP 和两路均值特征 MPGNN，详见 [说明](docs/TRIPLE_MPGNN_zh.md#仅替换融合聚合权重的-attention-消融)。原均值入口默认不变。
+
 新增 TripleMPGNN：X、Y 两路特征图注意力替换为各自独立的因果 MPGNN，
 保留历史 X→历史 Y 的融合 MPGNN；预测端的两次查询注意力不变。
 默认关闭 DCF 和时间衰减，默认跑四个数据集、最多50轮、保留早停。
