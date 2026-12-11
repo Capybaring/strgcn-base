@@ -1,6 +1,18 @@
 
 # STRGCN
 
+## 双路 MPGNN + 图注意力融合
+
+新增独立 MPGNNAttention：基于 TripleMPGNN，仅将最后的 X→Y 融合换成因果图注意力，
+两路特征 MPGNN 和最终查询注意力沿用原实现。不包含 GRU、神经关系矩阵、DCF 或时间衰减。
+默认四数据集、最多50轮、保留早停；USHCN batch=192，其余=32。
+
+```bash
+INPUT_MODE=FullExo LAG_DCF=0 TIME_DECAY=0 bash scripts/run_mpgnn_attention.sh records --device cuda:2
+```
+
+结构和完整命令见 [MPGNNAttention 说明](docs/MPGNN_ATTENTION_zh.md)。
+
 ## 三路 MPGNN 对照版本
 
 当前模型和三个不规则基线默认 USHCN batch size=192，其它三个记录数据集为32。

@@ -71,7 +71,7 @@ def main(args):
     train_config = config_all["train_config"]
     model_config = config_all["model_config"]
     data_config = config_all["data_config"]
-    if model_config['model_name'] in ('JointGraphTransformer', 'DecayMPGNN', 'CausalGraphMPGNN', 'TripleMPGNN') and not model_config['model_params'].get('include_future_x', True):
+    if model_config['model_name'] in ('JointGraphTransformer', 'DecayMPGNN', 'CausalGraphMPGNN', 'TripleMPGNN', 'MPGNNAttention') and not model_config['model_params'].get('include_future_x', True):
         # History-only/legacy ablations must not expose real future covariates.
         data_config['dataset_params'] = dict(
             data_config.get('dataset_params', {}), known_future_exogenous_var_ids=[])
@@ -211,7 +211,7 @@ def main(args):
             seen_data = train_data
         # t-PatchGNN uses seen records; existing DAG protocols retain train-only fitting.
         scaler.fit(seen_data if scaler_name == 'TPatchInputScaler' else (
-            train_data if model_config['model_name'] in ('ExEn', 'STRGCNDirect', 'ExEnAligned', 'ExEnGraphTransformer', 'JointGraphTransformer', 'DecayMPGNN', 'CausalGraphMPGNN', 'TripleMPGNN') or data_config['dataset_name'] == 'RegularGridDataset' else seen_data))
+            train_data if model_config['model_name'] in ('ExEn', 'STRGCNDirect', 'ExEnAligned', 'ExEnGraphTransformer', 'JointGraphTransformer', 'DecayMPGNN', 'CausalGraphMPGNN', 'TripleMPGNN', 'MPGNNAttention') or data_config['dataset_name'] == 'RegularGridDataset' else seen_data))
         # save scaler
         scaler.save(os.path.join(model_save_dir_path, "scaler"))
 
@@ -306,7 +306,7 @@ def main(args):
     # ------------------------- Model ---------------------------
 
     # Baseline metadata comes from the data protocol, never inferred from values.
-    if model_config['model_name'] in ('DecayMPGNN', 'CausalGraphMPGNN', 'TripleMPGNN'):
+    if model_config['model_name'] in ('DecayMPGNN', 'CausalGraphMPGNN', 'TripleMPGNN', 'MPGNNAttention'):
         global_args['static_var_indices'] = list(getattr(train_dataset, 'packet', {}).get('baseline_ids', []))
 
     # model
@@ -400,7 +400,7 @@ def main(args):
         # save y_pred, y_true to self.result_save_dir/y_pred.npy, y_true.npy
         np.save(os.path.join(result_save_dir_path, "test_y_pred.npy"), y_pred)
         np.save(os.path.join(result_save_dir_path, "test_y_true.npy"), y_true)
-        if data_config["dataset_name"] == "RegularGridDataset" or model_config["model_name"] in ("ExEn", "STRGCNDirect", "ExEnAligned", "ExEnGraphTransformer", "JointGraphTransformer", "DecayMPGNN", "CausalGraphMPGNN", "TripleMPGNN", "TPatchGNNFusion", "HiPatchFusion", "TPatchQueryFusion", "HiPatchQueryFusion", "MTANQueryFusion"):
+        if data_config["dataset_name"] == "RegularGridDataset" or model_config["model_name"] in ("ExEn", "STRGCNDirect", "ExEnAligned", "ExEnGraphTransformer", "JointGraphTransformer", "DecayMPGNN", "CausalGraphMPGNN", "TripleMPGNN", "MPGNNAttention", "TPatchGNNFusion", "HiPatchFusion", "TPatchQueryFusion", "HiPatchQueryFusion", "MTANQueryFusion"):
             np.save(os.path.join(result_save_dir_path, "test_y_mask.npy"), trainer.last_eval_mask)
             np.save(os.path.join(result_save_dir_path, "test_var_idx.npy"), trainer.last_eval_var_idx)
         if evaluation_scaler is not None:
@@ -466,9 +466,11 @@ def main(args):
                     within_endogenous=p.get('within_endogenous',True),
                     empty_neighborhood='residual_and_FFN',bias_implementation='augmented_QK',
                     parameter_count=sum(param.numel() for param in model.parameters()))
-            if model_config['model_name'] in ('DecayMPGNN', 'CausalGraphMPGNN', 'TripleMPGNN'):
+            if model_config['model_name'] in ('DecayMPGNN', 'CausalGraphMPGNN', 'TripleMPGNN', 'MPGNNAttention'):
                 protocol['graph_operator'] = model.protocol()
-                protocol['relation_scope'] = ('triple_causal_mpgnn_with_directed_historical_x_to_y_fusion'
+                protocol['relation_scope'] = ('dual_causal_mpgnn_with_historical_x_to_y_graph_attention'
+                    if model_config['model_name'] == 'MPGNNAttention' else
+                    'triple_causal_mpgnn_with_directed_historical_x_to_y_fusion'
                     if model_config['model_name'] == 'TripleMPGNN' else
                     'causal_time_decay_attention_directed_historical_x_to_y_mpgnn_no_lag'
                     if model_config['model_name'] == 'CausalGraphMPGNN' else
@@ -551,9 +553,11 @@ def main(args):
                     exogenous_var_ids=packet['role_exogenous_ids'],
                     known_future_exogenous_var_ids=[],
                 )
-            if model_config['model_name'] in ('DecayMPGNN', 'CausalGraphMPGNN', 'TripleMPGNN'):
+            if model_config['model_name'] in ('DecayMPGNN', 'CausalGraphMPGNN', 'TripleMPGNN', 'MPGNNAttention'):
                 protocol['graph_operator'] = model.protocol()
-                protocol['relation_scope'] = ('triple_causal_mpgnn_with_directed_historical_x_to_y_fusion'
+                protocol['relation_scope'] = ('dual_causal_mpgnn_with_historical_x_to_y_graph_attention'
+                    if model_config['model_name'] == 'MPGNNAttention' else
+                    'triple_causal_mpgnn_with_directed_historical_x_to_y_fusion'
                     if model_config['model_name'] == 'TripleMPGNN' else
                     'causal_time_decay_attention_directed_historical_x_to_y_mpgnn_no_lag'
                     if model_config['model_name'] == 'CausalGraphMPGNN' else

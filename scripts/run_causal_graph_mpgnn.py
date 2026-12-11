@@ -46,8 +46,10 @@ def main(model_name='CausalGraphMPGNN'):
     parser.add_argument('--no-checkpoint', action='store_true',
                         help='Trade more memory for less backward recomputation')
     args = parser.parse_args()
-    if model_name=='TripleMPGNN' and args.time_decay:
-        parser.error('TripleMPGNN has no time-decay operator')
+    if model_name in ('TripleMPGNN','MPGNNAttention') and args.time_decay:
+        parser.error(f'{model_name} has no time-decay operator')
+    if model_name=='MPGNNAttention' and args.dcf_lag:
+        parser.error('MPGNNAttention has no DCF/relation matrix')
     if args.dcf_bins < 2 or args.dcf_min_pairs < 1 or args.dcf_min_observations < 2:
         parser.error('DCF needs >=2 bins, >=1 pair/bin and >=2 observations/variable')
     if not 0 < args.dcf_max_lag_fraction <= 1 or not 0 <= args.lag_strength <= 1 or args.lag_bandwidth_bins <= 0:
@@ -65,8 +67,8 @@ def main(model_name='CausalGraphMPGNN'):
     modes = ['FullExo', 'NoExo'] if args.compare_exogenous else [args.input_mode]
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
-    manifest = dict(model=model_name, architecture_version='triple_mpgnn_v1' if model_name=='TripleMPGNN' else 'causal_graph_mpgnn_v1_9_classical_dcf_lag',
-        execution_version='dual_role_prefix_feature_mpgnn_and_directed_fusion_v1' if model_name=='TripleMPGNN' else 'classical_dcf_peak_scalar_lag_weighted_mpgnn_v1', time_decay=args.time_decay,
+    manifest = dict(model=model_name, architecture_version='mpgnn_attention_v1' if model_name=='MPGNNAttention' else ('triple_mpgnn_v1' if model_name=='TripleMPGNN' else 'causal_graph_mpgnn_v1_9_classical_dcf_lag'),
+        execution_version='dual_role_prefix_mpgnn_causal_attention_fusion_v1' if model_name=='MPGNNAttention' else ('dual_role_prefix_feature_mpgnn_and_directed_fusion_v1' if model_name=='TripleMPGNN' else 'classical_dcf_peak_scalar_lag_weighted_mpgnn_v1'), time_decay=args.time_decay,
         dcf_lag=args.dcf_lag, strict_prefix_causal=not args.dcf_lag,
         dcf_config=dict(bins=args.dcf_bins, max_lag_fraction=args.dcf_max_lag_fraction,
             min_pairs=args.dcf_min_pairs, min_observations=args.dcf_min_observations,
@@ -76,7 +78,7 @@ def main(model_name='CausalGraphMPGNN'):
         diagnostic=bool(args.small_model or args.max_samples_per_split or args.epochs < 50),
         run_order=[dict(input_mode=m, dataset=d) for m in modes for d in args.datasets],
         relation_estimator='historical raw-value global-normalized DCF absolute peak; one variable-pair lag matrix/sample' if args.dcf_lag else None,
-        causal_protocol='direct edge masks retained; lag estimated from complete history at forecast origin, not per-receiver prefixes' if args.dcf_lag else ('within-role causal MPGNN; time-constrained historical X->Y prefix fusion; historical/known-future X query attention' if model_name=='TripleMPGNN' else 'within-role causal attention; time-constrained historical X->Y prefix fusion; historical/known-future X query'),
+        causal_protocol='within-role causal MPGNN; historical X->Y causal graph attention; unchanged query attention' if model_name=='MPGNNAttention' else ('direct edge masks retained; lag estimated from complete history at forecast origin, not per-receiver prefixes' if args.dcf_lag else ('within-role causal MPGNN; time-constrained historical X->Y prefix fusion; historical/known-future X query attention' if model_name=='TripleMPGNN' else 'within-role causal attention; time-constrained historical X->Y prefix fusion; historical/known-future X query')),
         static_metadata='baseline IDs from dataset packet',
         loss='existing masked/variable-macro MSE, no auxiliary terms')
     (output/'manifest.json').write_text(json.dumps(manifest, indent=2))
