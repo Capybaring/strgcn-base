@@ -97,3 +97,54 @@ python scripts/benchmark_causal_graph_mpgnn.py --device cuda:2 --batch-size 32 \
 相同seed下公共参数初始化一致、无衰减仍保留时间掩码、开关/config/manifest一致性、稠密边均值与前缀和
 输出/梯度等价、方向限制、未来 X 和标签隔离、静态基线、padding、同时间点、样本/查询独立性，
 以及四个record和processed DAG的完整微型训练、验证、测试与导出。
+
+## 双路 attention＋均值 MPGNN：三 seed 并行实验
+
+入口：`scripts/run_causal_graph_mpgnn_multiseed.sh` / `.py`。
+恢复 CausalGraphMPGNN 的无时间衰减、无 DCF 版本，固定 n_layer=1：
+
+1. X 特征 attention：历史及已知未来 X，仅读取时间不晚于接收节点的 X。
+2. Y 特征 attention：历史 Y 内部，仅读取时间不晚于接收节点的 Y。
+3. 均值 MPGNN 融合：仅历史 X→历史 Y，来源时间不晚于接收时间，只更新 Y。
+
+X/Y 两路分组传播，沿用原版共享 QKV/FFN 参数的实现；不是新增两套独立参数。
+预测端仍先查询融合历史 Y，再查询时间可见的历史/已知未来 X。
+无 GRU、无神经关系矩阵，DCF 和时间衰减关闭，保留时间编码与因果掩码。
+这是恢复原有特征 attention 的实验，不使用 attention 聚合融合层。
+
+固定训练 seed=2025、2026、2027；数据划分仍为 split_seed=42。
+USHCN batch_size=192，Activity/MIMIC/PhysioNet=32，最多50轮并保留早停。
+旧环境变量 SEED、BATCH_SIZE、LAYERS、FUSION_AGGREGATION、LAG_DCF、TIME_DECAY 不改变本入口的固定方案。
+
+```bash
+cd /home/ybhuo/hq/STRGCN
+git pull --ff-only strgcn-base master
+
+TPATCH_DATA_ROOT=/home/ybhuo/hq/STRGCN/data/tpatch-data \
+INPUT_MODE=FullExo EPOCHS=50 JOBS=3 PROFILE_STEPS=5 \
+bash scripts/run_causal_graph_mpgnn_multiseed.sh records --device cuda:2
+```
+
+默认三个 seed 同时在指定设备运行，各进程依次运行四个数据集，共12次独立训练。
+三个进程共享显卡算力、叠加显存占用；显存不足可用 JOBS=1 顺序完成全部 seed。
+CHECKPOINT_MESSAGES=1 可启用特征/查询 attention 的反向重算以减少激活存储。
+INPUT_MODE 可改为 HistExo 或 NoExo，records 可改为单数据集名称。
+
+输出根目录：
+`results/causal_graph_mpgnn_no_time_decay_mean_seeds_2025_2026_2027_FullExo/<时间戳_PID>/`。
+
+每个 seed 有独立的 seed_2025/、seed_2026/、seed_2027/ 子目录和根目录 seed_<seed>.log；
+数据集配置、checkpoint、预测与指标保存于 seed_<seed>/FullExo/<dataset>/。
+全部结束后保存 summary_all_seeds.json 和 summary_mean_std.json/csv，汇总 MSE/MAE 均值和样本标准差（ddof=1）。
+失败或缺失 seed 标记 complete=false，并返回非零退出码。
+DRY_RUN=1 仅生成12份配置，不加载数据或训练。
+
+本入口复用已验证的多进程调度和汇总；旧 TripleMPGNN 多 seed 入口仍使用三路均值 MPGNN。
+
+```bash
+python -m pytest -q tests/test_triple_mpgnn_multiseed.py tests/test_causal_graph_mpgnn.py tests/test_triple_mpgnn.py
+```
+
+验证覆盖两个架构的串行/并行配置、三个 seed×四数据集微型训练、结果汇总、失败处理，
+以及原有 attention/均值融合的数值、梯度、时间方向和输入模式检查。
+微型合成训练用于验证流程，不代表真实数据效果或真实 GPU 并发显存可用性。

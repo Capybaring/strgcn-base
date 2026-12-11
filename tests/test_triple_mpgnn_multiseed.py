@@ -13,18 +13,21 @@ from test_tpatch_records import make_data
 ROOT = Path(__file__).resolve().parents[1]
 
 
+@pytest.mark.parametrize('architecture', ['triple', 'causal_graph'])
 @pytest.mark.parametrize('jobs', [1, 3])
-def test_plans_all_seeds_and_datasets_despite_old_environment(tmp_path, jobs):
+def test_plans_all_seeds_and_datasets_despite_old_environment(tmp_path, jobs, architecture):
     out = tmp_path/'run'
     env = dict(os.environ, PYTHON=sys.executable, RUN_DIR=str(out), JOBS=str(jobs), DRY_RUN='1',
                BATCH_SIZE='32', SEED='3407', LAYERS='3', FUSION_AGGREGATION='attention',
                LAG_DCF='1', TIME_DECAY='1', INPUT_MODE='FullExo', EPOCHS='50')
-    result = subprocess.run(['bash','scripts/run_triple_mpgnn_multiseed.sh','--device','cpu'],
+    result = subprocess.run(['bash',f'scripts/run_{architecture}_mpgnn_multiseed.sh','--device','cpu'],
                             cwd=ROOT, env=env, capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stdout+result.stderr
     manifest = json.loads((out/'manifest.json').read_text())
     assert manifest['seeds'] == [2025,2026,2027] and manifest['jobs'] == jobs
-    assert manifest['mpgnn_operator_count'] == 3
+    assert manifest['mpgnn_operator_count'] == (3 if architecture=='triple' else 1)
+    assert manifest['feature_aggregation'] == ('mean' if architecture=='triple' else 'attention')
+    assert manifest['feature_parameter_sharing'] == (architecture=='causal_graph')
     configs = list(out.glob('seed_*/FullExo/*/config.yaml'))
     assert len(configs) == 12
     for path in configs:
@@ -34,17 +37,20 @@ def test_plans_all_seeds_and_datasets_despite_old_environment(tmp_path, jobs):
         assert config['train_config']['trainer_params']['max_epoch_num'] == 50
         assert config['data_config']['data_processor_params']['split_seed'] == 42
         model = config['model_config']['model_params']
-        assert model['n_layer'] == 1 and model['fusion_aggregation'] == 'mean'
+        assert model['n_layer'] == 1
+        if architecture=='triple': assert model['fusion_aggregation'] == 'mean'
+        assert config['model_config']['model_name'] == ('TripleMPGNN' if architecture=='triple' else 'CausalGraphMPGNN')
         assert not model['use_dcf_lag'] and not model['use_time_decay']
     assert all((out/f'seed_{seed}.log').exists() for seed in [2025,2026,2027])
     assert len(json.loads((out/'seed_status.json').read_text())) == 3
 
 
-def test_three_parallel_seeds_train_all_four_datasets(tmp_path):
+@pytest.mark.parametrize('architecture', ['triple', 'causal_graph'])
+def test_three_parallel_seeds_train_all_four_datasets(tmp_path, architecture):
     for dataset in ['activity','mimic','physionet','ushcn']:
         make_data(tmp_path/'data', dataset, n=5)
     out = tmp_path/'train'
-    result = subprocess.run([sys.executable,'scripts/run_triple_mpgnn_multiseed.py',
+    result = subprocess.run([sys.executable,f'scripts/run_{architecture}_mpgnn_multiseed.py',
         '--output',str(out),'--device','cpu','--data-root',str(tmp_path/'data'),
         '--jobs','3','--epochs','1','--small-model','--max-samples-per-split','1'],
         cwd=ROOT,capture_output=True,text=True,timeout=180)
@@ -55,7 +61,12 @@ def test_three_parallel_seeds_train_all_four_datasets(tmp_path):
         assert row['exit_code'] == 0 and row['mse'] is not None
         metrics = json.loads((out/f"seed_{row['seed']}"/'FullExo'/row['dataset']/'results/metrics.json').read_text())
         protocol = metrics['protocol']['graph_operator']
-        assert protocol['mpgnn_operator_count'] == 3 and protocol['fusion_aggregation'] == 'mean'
+        assert not protocol['dcf_lag'] and not protocol['time_decay']
+        if architecture=='triple':
+            assert protocol['mpgnn_operator_count'] == 3 and protocol['fusion_aggregation'] == 'mean'
+        else:
+            assert protocol['feature_operator'].startswith('shared QKV causal attention')
+            assert 'legal-edge mean' in protocol['fusion']
     aggregate = json.loads((out/'summary_mean_std.json').read_text())
     assert len(aggregate) == 4 and all(r['complete'] and r['mse_std'] is not None for r in aggregate)
 
@@ -72,9 +83,10 @@ def test_partial_results_are_explicit_and_use_sample_std(tmp_path):
     assert result['mse_mean'] == 2. and result['mse_std'] == pytest.approx(2**.5)
 
 
-def test_training_failure_is_reported_and_does_not_mark_complete(tmp_path):
+@pytest.mark.parametrize('architecture', ['triple', 'causal_graph'])
+def test_training_failure_is_reported_and_does_not_mark_complete(tmp_path, architecture):
     out = tmp_path/'failed'
-    result = subprocess.run([sys.executable,'scripts/run_triple_mpgnn_multiseed.py',
+    result = subprocess.run([sys.executable,f'scripts/run_{architecture}_mpgnn_multiseed.py',
         '--output',str(out),'--device','cpu','--datasets','ushcn','--data-root',str(tmp_path/'missing'),
         '--jobs','3','--epochs','1'],cwd=ROOT,capture_output=True,text=True,timeout=60)
     assert result.returncode != 0

@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Run three mean-aggregation MPGNNs at seeds 2025/2026/2027, with isolated outputs."""
+"""Shared multi-seed orchestration; default is the three-mean-MPGNN baseline.
+
+The CausalGraphMPGNN entry reuses process isolation and summaries while selecting
+the original dual-role causal-attention features and mean MPGNN fusion.
+"""
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
@@ -43,8 +47,13 @@ def summarize(output, datasets, mode):
     return aggregate
 
 
-def main():
-    p = argparse.ArgumentParser(description=__doc__)
+def main(model_name='TripleMPGNN'):
+    if model_name not in ('TripleMPGNN', 'CausalGraphMPGNN'):
+        raise ValueError('Unsupported multi-seed model')
+    triple = model_name == 'TripleMPGNN'
+    runner = 'run_triple_mpgnn.py' if triple else 'run_causal_graph_mpgnn.py'
+    tag = 'triple_mpgnn_mean' if triple else 'causal_graph_mpgnn_no_time_decay_mean'
+    p = argparse.ArgumentParser(description=f'{model_name}: mean fusion, no DCF/time decay, seeds {SEEDS}')
     p.add_argument('--output', type=Path)
     p.add_argument('--datasets', nargs='+', default=['activity', 'mimic', 'physionet', 'ushcn'],
                    choices=['activity', 'mimic', 'physionet', 'ushcn'])
@@ -64,11 +73,13 @@ def main():
         p.error('Epoch/sample limits must be positive; profile steps must be nonnegative')
     if len(args.datasets) != len(set(args.datasets)):
         p.error('Duplicate datasets')
-    output = (args.output or ROOT/'results'/f'triple_mpgnn_mean_seeds_2025_2026_2027_{args.input_mode}'/
+    output = (args.output or ROOT/'results'/f'{tag}_seeds_2025_2026_2027_{args.input_mode}'/
               f'{datetime.now():%Y%m%d_%H%M%S}_{os.getpid()}').resolve()
     output.mkdir(parents=True, exist_ok=False)
-    manifest = dict(model='TripleMPGNN', mpgnn_operator_count=3, fusion_aggregation='mean',
-        feature_aggregation='mean', time_decay=False, dcf_lag=False, seeds=list(SEEDS),
+    manifest = dict(model=model_name, mpgnn_operator_count=3 if triple else 1, fusion_aggregation='mean',
+        feature_aggregation='mean' if triple else 'attention', feature_stream_count=2,
+        feature_parameter_sharing=not triple, query_attention_blocks=2,
+        time_decay=False, dcf_lag=False, seeds=list(SEEDS),
         jobs=args.jobs, device=args.device, datasets=args.datasets, input_mode=args.input_mode,
         batch_sizes={d:192 if d=='ushcn' else 32 for d in args.datasets},
         split_seed=42, epochs=args.epochs, early_stopping=True, plan_only=args.plan_only,
@@ -80,11 +91,13 @@ def main():
 
     def run(seed):
         run_dir = output/f'seed_{seed}'
-        command = [sys.executable, '-u', 'scripts/run_triple_mpgnn.py', '--output', str(run_dir),
+        command = [sys.executable, '-u', 'scripts/'+runner, '--output', str(run_dir),
             '--datasets', *args.datasets, '--data-root', str(args.data_root.resolve()),
             '--device', args.device, '--input-mode', args.input_mode, '--seed', str(seed),
-            '--fusion-aggregation', 'mean', '--layers', '1', '--no-dcf-lag',
+            '--layers', '1', '--no-dcf-lag',
             '--epochs', str(args.epochs), '--profile-steps', str(args.profile_steps)]
+        if triple:
+            command.extend(['--fusion-aggregation', 'mean'])
         for flag in ('checkpoint', 'plan_only', 'small_model'):
             if getattr(args, flag): command.append('--'+flag.replace('_','-'))
         if args.max_samples_per_split:
@@ -123,7 +136,7 @@ def main():
     finally:
         executor.shutdown(wait=True, cancel_futures=True)
     aggregate = summarize(output, args.datasets, args.input_mode) if not args.plan_only else []
-    print(f'TripleMPGNN multi-seed outputs: {output}', flush=True)
+    print(f'{model_name} multi-seed outputs: {output}', flush=True)
     return int(any(r['exit_code'] for r in results) or any(not r['complete'] for r in aggregate))
 
 
