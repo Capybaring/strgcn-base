@@ -184,7 +184,8 @@ class CausalGraphMPGNN(nn.Module):
                        score_budget=attention_score_budget, backend=attention_backend,
                        checkpoint_attention=checkpoint_messages)
         self.layers = self.build_feature_layers(n_layer, options, use_time_decay)
-        self.fusion = self.build_fusion(options, lag_strength, lag_bandwidth_bins)
+        self.fusion = DirectedPrefixMPGNN(hid_dim, dropout, receiver_chunk_size,
+            attention_score_budget, lag_strength, lag_bandwidth_bins)
         self.query_y = CausalGraphAttention(**options)
         self.query_x = CausalGraphAttention(**options)
         self.readout = nn.Sequential(nn.Linear(hid_dim, hid_dim), nn.SiLU(), nn.Linear(hid_dim, 1))
@@ -196,10 +197,6 @@ class CausalGraphMPGNN(nn.Module):
 
     def build_feature_layers(self, depth, options, time_decay):
         return nn.ModuleList([CausalGraphAttention(**options, time_decay=time_decay) for _ in range(depth)])
-
-    def build_fusion(self, options, lag_strength, lag_bandwidth_bins):
-        return DirectedPrefixMPGNN(options['dim'], options['dropout'], options['chunk_size'],
-            options['score_budget'], lag_strength, lag_bandwidth_bins)
 
     def protocol(self):
         return dict(architecture='CausalGraphMPGNN v1.9 classical DCF lag-assisted fusion' if self.use_dcf_lag else 'CausalGraphMPGNN v1.4 no-time-decay baseline',
