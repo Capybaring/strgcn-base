@@ -1,0 +1,80 @@
+global_config:
+  task_name: prediction
+  exen_data_path: ./data/processed/DIST.npz
+data_config:
+  data_processor_name: ExEnProcessedProcessor
+  scaler_name: ExEnProcessedMinMaxScaler
+  scaler_params: {}
+  dataset_name: ExEnProcessedDataset
+  dataset_params:
+    known_future_exogenous_var_ids: all
+  dataloader_params:
+    shuffle: true
+    num_workers: 0
+    pin_memory: false
+    drop_last: false
+  data_processor_params:
+    history_len: 7200
+    forecast_len: 1800
+    target_names:
+    - FIC05.PV
+    - FIC09.PV
+    - FIC11.PV
+    - LIC02.PV
+    - LIC03.PV
+    - LIC04.PV
+    - LIC05.PV
+    - LIC06.PV
+    - LIC12.PV
+    split_ratios:
+    - 0.6
+    - 0.2
+    - 0.2
+model_config:
+  model_name: TripleMPGNN
+  model_params:
+    c_in: 1
+    c_out: 1
+    hid_dim: 32
+    num_heads: 4
+    n_layer: 1
+    dropout: 0.1
+    receiver_chunk_size: 256
+    include_future_x: true
+    attention_backend: sdpa
+    use_dcf_lag: false
+    use_time_decay: false
+    dcf_bins: 17
+    dcf_max_lag_fraction: 0.5
+    dcf_min_pairs: 5
+    dcf_min_observations: 3
+    lag_strength: 0.5
+    lag_bandwidth_bins: 1.0
+    checkpoint_messages: false
+    attention_score_budget: 4194304
+train_config:
+  batch_size: 1
+  load_checkpoint: false
+  metrics:
+  - mse
+  - mae
+  - rmse
+  random_seed: 3407
+  device: cpu
+  optimizer_name: Adam
+  optimizer_params:
+    lr: 0.003
+    weight_decay: 0.0
+  scheduler_name: StepLR
+  scheduler_params:
+    step_size: 10
+    gamma: 0.5
+  trainer_name: TPatchForecastTrainer
+  trainer_params:
+    max_epoch_num: 50
+    enable_early_stop: true
+    early_stop_patience: 5
+    eval_metric_key: mse
+    eval_metric_min_is_best: true
+    enable_autocast: false
+    do_inverse_scaling: false

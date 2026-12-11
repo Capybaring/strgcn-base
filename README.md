@@ -1,6 +1,18 @@
 
 # STRGCN
 
+## 三路 MPGNN 对照版本
+
+新增 TripleMPGNN：X、Y 两路特征图注意力替换为各自独立的因果 MPGNN，
+保留历史 X→历史 Y 的融合 MPGNN；预测端的两次查询注意力不变。
+默认关闭 DCF 和时间衰减，默认跑四个数据集、最多50轮、保留早停。
+
+```bash
+INPUT_MODE=FullExo LAG_DCF=0 BATCH_SIZE=32 bash scripts/run_triple_mpgnn.sh records --device cuda:2
+```
+
+详情见 [结构与运行命令](docs/TRIPLE_MPGNN_zh.md)。原模型和入口保留。
+
 ## 当前方案：CausalGraphMPGNN（无 GRU、经典 DCF 滞后估计）
 
 当前默认 `LAG_DCF=1 TIME_DECAY=0`：以无时间衰减版本为基础，用经典 DCF 从历史原始标量
