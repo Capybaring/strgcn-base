@@ -1,0 +1,297 @@
+{
+  "scope": "CPU synthetic B32, three profiled steps after two warmups; profiler adds overhead",
+  "results": {
+    "TripleMPGNN": {
+      "stages": {
+        "stage.forward": {
+          "total_ms_per_step": 36.183563,
+          "self_ms_per_step": 5.743777666666678
+        },
+        "stage.features": {
+          "total_ms_per_step": 9.443682666666671,
+          "self_ms_per_step": 0.4063743333333344
+        },
+        "stage.fusion": {
+          "total_ms_per_step": 4.132111999999998,
+          "self_ms_per_step": 0.12573866666664982
+        },
+        "stage.query_y": {
+          "total_ms_per_step": 5.761973333333322,
+          "self_ms_per_step": 0.25841500000001905
+        },
+        "stage.query_x": {
+          "total_ms_per_step": 5.957556666666669,
+          "self_ms_per_step": 0.15690166666665026
+        },
+        "stage.backward": {
+          "total_ms_per_step": 30.99113166666667,
+          "self_ms_per_step": 0.9853853333333246
+        }
+      },
+      "top_ops": [
+        {
+          "op": "aten::_scaled_dot_product_flash_attention_for_cpu_backward",
+          "self_ms_per_step": 10.821877999999987,
+          "calls_per_step": 2.0,
+          "net_self_allocated_bytes": -297216
+        },
+        {
+          "op": "stage.forward",
+          "self_ms_per_step": 5.743777666666678,
+          "calls_per_step": 1.0,
+          "net_self_allocated_bytes": -60557211
+        },
+        {
+          "op": "aten::_scaled_dot_product_flash_attention_for_cpu",
+          "self_ms_per_step": 5.544683333333331,
+          "calls_per_step": 2.0,
+          "net_self_allocated_bytes": -155904
+        },
+        {
+          "op": "aten::where",
+          "self_ms_per_step": 3.647583000000009,
+          "calls_per_step": 64.0,
+          "net_self_allocated_bytes": 54300312
+        },
+        {
+          "op": "aten::bernoulli_",
+          "self_ms_per_step": 2.932723666666664,
+          "calls_per_step": 9.0,
+          "net_self_allocated_bytes": 0
+        },
+        {
+          "op": "aten::silu_backward",
+          "self_ms_per_step": 2.888598000000003,
+          "calls_per_step": 7.0,
+          "net_self_allocated_bytes": 21823488
+        },
+        {
+          "op": "aten::copy_",
+          "self_ms_per_step": 2.8275433333333395,
+          "calls_per_step": 99.0,
+          "net_self_allocated_bytes": 0
+        },
+        {
+          "op": "aten::silu",
+          "self_ms_per_step": 2.51294466666668,
+          "calls_per_step": 7.0,
+          "net_self_allocated_bytes": 21823488
+        },
+        {
+          "op": "aten::mm",
+          "self_ms_per_step": 2.1121639999999022,
+          "calls_per_step": 55.0,
+          "net_self_allocated_bytes": 60678912
+        },
+        {
+          "op": "aten::cat",
+          "self_ms_per_step": 2.0391246666666762,
+          "calls_per_step": 9.0,
+          "net_self_allocated_bytes": 30228480
+        },
+        {
+          "op": "aten::addmm",
+          "self_ms_per_step": 1.9221953333333452,
+          "calls_per_step": 25.0,
+          "net_self_allocated_bytes": 54872064
+        },
+        {
+          "op": "aten::index",
+          "self_ms_per_step": 1.7340146666666885,
+          "calls_per_step": 26.0,
+          "net_self_allocated_bytes": 16386048
+        },
+        {
+          "op": "aten::native_layer_norm_backward",
+          "self_ms_per_step": 1.711455666666722,
+          "calls_per_step": 12.0,
+          "net_self_allocated_bytes": -7087104
+        },
+        {
+          "op": "aten::native_layer_norm",
+          "self_ms_per_step": 1.66162733333336,
+          "calls_per_step": 12.0,
+          "net_self_allocated_bytes": 0
+        },
+        {
+          "op": "aten::fill_",
+          "self_ms_per_step": 1.5422496666667103,
+          "calls_per_step": 80.0,
+          "net_self_allocated_bytes": 0
+        },
+        {
+          "op": "aten::cumsum",
+          "self_ms_per_step": 1.45290266666669,
+          "calls_per_step": 9.0,
+          "net_self_allocated_bytes": 14598144
+        },
+        {
+          "op": "aten::add",
+          "self_ms_per_step": 1.3027916666666728,
+          "calls_per_step": 23.0,
+          "net_self_allocated_bytes": 42172416
+        },
+        {
+          "op": "aten::_index_put_impl_",
+          "self_ms_per_step": 1.2028343333333227,
+          "calls_per_step": 6.0,
+          "net_self_allocated_bytes": -73728
+        }
+      ]
+    },
+    "TTCNMPGNN": {
+      "stages": {
+        "stage.forward": {
+          "total_ms_per_step": 111.28739599999999,
+          "self_ms_per_step": 5.92990533333344
+        },
+        "stage.features": {
+          "total_ms_per_step": 83.122565,
+          "self_ms_per_step": 0.09466633333336116
+        },
+        "stage.ttcn_x": {
+          "total_ms_per_step": 49.59024533333333,
+          "self_ms_per_step": 2.4107856666667575
+        },
+        "stage.filter_x": {
+          "total_ms_per_step": 2.2277180000000105,
+          "self_ms_per_step": 0.056679999999997864
+        },
+        "stage.ttcn_y": {
+          "total_ms_per_step": 33.259723000000015,
+          "self_ms_per_step": 1.4991853333333323
+        },
+        "stage.filter_y": {
+          "total_ms_per_step": 1.361677666666675,
+          "self_ms_per_step": 0.04500033333333461
+        },
+        "stage.fusion": {
+          "total_ms_per_step": 5.319113999999987,
+          "self_ms_per_step": 0.29368166666658846
+        },
+        "stage.query_y": {
+          "total_ms_per_step": 6.139931666666681,
+          "self_ms_per_step": 0.24531833333315445
+        },
+        "stage.query_x": {
+          "total_ms_per_step": 6.011543333333296,
+          "self_ms_per_step": 0.15947100000004866
+        },
+        "stage.backward": {
+          "total_ms_per_step": 97.11560533333335,
+          "self_ms_per_step": 1.19954166666672
+        }
+      },
+      "top_ops": [
+        {
+          "op": "aten::mul",
+          "self_ms_per_step": 17.463076333333447,
+          "calls_per_step": 46.0,
+          "net_self_allocated_bytes": 291188652
+        },
+        {
+          "op": "aten::index",
+          "self_ms_per_step": 15.078597333333382,
+          "calls_per_step": 96.0,
+          "net_self_allocated_bytes": 246486528
+        },
+        {
+          "op": "aten::tanh",
+          "self_ms_per_step": 14.993844333333323,
+          "calls_per_step": 2.0,
+          "net_self_allocated_bytes": 37158912
+        },
+        {
+          "op": "aten::cumsum",
+          "self_ms_per_step": 12.242948666666729,
+          "calls_per_step": 21.0,
+          "net_self_allocated_bytes": 180149760
+        },
+        {
+          "op": "aten::_index_put_impl_",
+          "self_ms_per_step": 12.100767000000117,
+          "calls_per_step": 38.0,
+          "net_self_allocated_bytes": -73728
+        },
+        {
+          "op": "aten::fill_",
+          "self_ms_per_step": 11.648672666666936,
+          "calls_per_step": 120.0,
+          "net_self_allocated_bytes": 0
+        },
+        {
+          "op": "aten::_scaled_dot_product_flash_attention_for_cpu_backward",
+          "self_ms_per_step": 11.400602333333435,
+          "calls_per_step": 2.0,
+          "net_self_allocated_bytes": -297216
+        },
+        {
+          "op": "aten::div",
+          "self_ms_per_step": 10.252646999999921,
+          "calls_per_step": 27.0,
+          "net_self_allocated_bytes": 227800980
+        },
+        {
+          "op": "aten::copy_",
+          "self_ms_per_step": 8.826951000000056,
+          "calls_per_step": 129.0,
+          "net_self_allocated_bytes": 0
+        },
+        {
+          "op": "aten::flip",
+          "self_ms_per_step": 8.60631633333337,
+          "calls_per_step": 22.0,
+          "net_self_allocated_bytes": 0
+        },
+        {
+          "op": "stage.forward",
+          "self_ms_per_step": 5.92990533333344,
+          "calls_per_step": 1.0,
+          "net_self_allocated_bytes": -60630939
+        },
+        {
+          "op": "aten::_scaled_dot_product_flash_attention_for_cpu",
+          "self_ms_per_step": 5.594197333333417,
+          "calls_per_step": 2.0,
+          "net_self_allocated_bytes": -155904
+        },
+        {
+          "op": "aten::exp",
+          "self_ms_per_step": 4.4309073333333195,
+          "calls_per_step": 2.0,
+          "net_self_allocated_bytes": 37158912
+        },
+        {
+          "op": "aten::where",
+          "self_ms_per_step": 4.021256666666633,
+          "calls_per_step": 50.0,
+          "net_self_allocated_bytes": 62078676
+        },
+        {
+          "op": "aten::sum",
+          "self_ms_per_step": 3.4900653333334026,
+          "calls_per_step": 38.0,
+          "net_self_allocated_bytes": 5307468
+        },
+        {
+          "op": "aten::addmm",
+          "self_ms_per_step": 3.434203666666878,
+          "calls_per_step": 29.0,
+          "net_self_allocated_bytes": 81856512
+        },
+        {
+          "op": "aten::equal",
+          "self_ms_per_step": 3.374400999998031,
+          "calls_per_step": 10751.0,
+          "net_self_allocated_bytes": 0
+        },
+        {
+          "op": "aten::add_",
+          "self_ms_per_step": 3.259186666666661,
+          "calls_per_step": 28.0,
+          "net_self_allocated_bytes": 0
+        }
+      ]
+    }
+  }
+}

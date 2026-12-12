@@ -52,3 +52,26 @@ USHCN batch_size=192，其它=32；50轮、原早停、split_seed=42，查询不
 CPU合成基准（batch=32、每变量24个历史点、5次前向+反向）中位耗时：Triple=72.3ms、TTCN=258.5ms。
 滤波器生成和多通道累积比原始均值昂贵，本实现不承诺提速。该数字不代表真实GPU的每轮训练耗时。
 原始记录见 reports/ttcn_mpgnn_cpu_b32.json；可通过 benchmark_causal_graph_mpgnn.py 的 ttcn_mpgnn 变体复测。
+
+## 模块级 CPU profiling
+
+`OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 python scripts/profile_ttcn_mpgnn.py`
+复现 batch32、24个历史时刻、12变量，预热2步后测3步，生成 /tmp/ttcn_stage_profile.json。
+Profiler 自身有开销，不能把该表与普通计时直接混合：
+
+| 阶段 | Triple-MPGNN ms/step | TTCN-MPGNN ms/step |
+|---|---:|---:|
+| 特征前向 | 9.44 | 83.12 |
+| 融合前向 | 4.13 | 5.32 |
+| Y查询前向 | 5.76 | 6.14 |
+| X查询前向 | 5.96 | 6.01 |
+| 完整反向 | 30.99 | 97.12 |
+
+两路滤波器 MLP 前向合计仅3.59ms；主要新增成本是N×D×F（F=9）的系数/加权输入、
+索引与分桶写入、限幅tanh、exp和两套前缀cumsum及其反向。
+在这个输入中10752个有效观测生成3096576个滤波系数，单份float32系数约12.4MB；
+存在多份中间张量与梯度，这不是峰值显存测量。
+CPU主要self算子：mul17.46ms、index15.08ms、tanh14.99ms、cumsum12.24ms、index_put12.10ms。
+这些是完整前向+反向的算子累计，部分算子也用于其它模块，不应全部归为TTCN的净增量。
+GPU上的动态unique/nonzero/item可能额外导致调度或同步开销，本机无GPU证据，尚不能量化。
+报告：reports/ttcn_stage_profile_cpu_b32.json。未因这次profiling改动模型算法。
