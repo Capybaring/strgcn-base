@@ -48,8 +48,8 @@ def main(model_name='CausalGraphMPGNN'):
     parser.add_argument('--no-checkpoint', action='store_true',
                         help='Trade more memory for less backward recomputation')
     args = parser.parse_args()
-    if model_name == 'TTCNMPGNN' and (args.dcf_lag or args.time_decay):
-        parser.error('TTCNMPGNN requires DCF and time decay off')
+    if model_name in ('TTCNMPGNN','TemporalAttentionMPGNN') and (args.dcf_lag or args.time_decay):
+        parser.error('TTCN/temporal attention experiments require DCF and time decay off')
     if args.fusion_aggregation == 'attention' and (model_name != 'TripleMPGNN' or args.dcf_lag):
         parser.error('Attention aggregation requires TripleMPGNN with DCF disabled')
     if model_name in ('TripleMPGNN','TTCNMPGNN') and args.time_decay:
@@ -95,6 +95,10 @@ def main(model_name='CausalGraphMPGNN'):
         manifest.update(architecture_version='causal_graph_mpgnn_additive_time_decay_bias_v1',
             execution_version='causal_attention_logit_decay_prefix_mean_fusion_v1',
             time_decay_scope='feature attention only; no decay in fusion or queries')
+    if model_name == 'TemporalAttentionMPGNN':
+        manifest.update(architecture_version='variable_temporal_attention_late_identity_mpgnn_v1',
+            execution_version='per_variable_causal_sdpa_concat_variable_prefix_mean_fusion',
+            causal_protocol='same-variable causal temporal attention; late variable concatenation; historical X->Y prefix mean; unchanged queries')
     if model_name == 'TTCNMPGNN':
         manifest.update(architecture_version='causal_point_ttcn_mean_mpgnn_v1',
             execution_version='length_bucket_prefix_ttcn_v1',

@@ -48,14 +48,17 @@ def summarize(output, datasets, mode):
 
 
 def main(model_name='TripleMPGNN'):
-    if model_name not in ('TripleMPGNN', 'CausalGraphMPGNN', 'TTCNMPGNN'):
+    if model_name not in ('TripleMPGNN', 'CausalGraphMPGNN', 'TTCNMPGNN', 'TemporalAttentionMPGNN'):
         raise ValueError('Unsupported multi-seed model')
     triple = model_name == 'TripleMPGNN'
     ttcn = model_name == 'TTCNMPGNN'
+    temporal = model_name == 'TemporalAttentionMPGNN'
     runner = 'run_triple_mpgnn.py' if triple else 'run_causal_graph_mpgnn.py'
     tag = 'triple_mpgnn_mean' if triple else 'causal_graph_mpgnn_no_time_decay_mean'
     if ttcn:
         runner, tag = 'run_ttcn_mpgnn.py', 'ttcn_mpgnn_mean'
+    if temporal:
+        runner, tag = 'run_temporal_attention_mpgnn.py', 'temporal_attention_late_variable_mpgnn_mean'
     p = argparse.ArgumentParser(description=f'{model_name}: mean fusion, DCF off, seeds {SEEDS}')
     p.add_argument('--output', type=Path)
     p.add_argument('--datasets', nargs='+', default=['activity', 'mimic', 'physionet', 'ushcn'],
@@ -63,7 +66,7 @@ def main(model_name='TripleMPGNN'):
     p.add_argument('--data-root', type=Path, default=ROOT/'data/tpatch-data')
     p.add_argument('--device', default='cpu')
     p.add_argument('--input-mode', choices=['FullExo', 'HistExo', 'NoExo'], default='FullExo')
-    p.add_argument('--jobs', type=int, choices=[1, 2, 3], default=3,
+    p.add_argument('--jobs', type=int, choices=[1, 2, 3], default=1 if temporal else 3,
                    help='Concurrent seed processes on the selected device; 1 runs sequentially')
     p.add_argument('--epochs', type=int, default=50)
     p.add_argument('--profile-steps', type=int, default=0)
@@ -75,7 +78,7 @@ def main(model_name='TripleMPGNN'):
     p.add_argument('--max-samples-per-split', type=int)
     args = p.parse_args()
     if args.time_decay:
-        if triple or ttcn:
+        if model_name != 'CausalGraphMPGNN':
             p.error('TripleMPGNN has no feature attention; time decay requires CausalGraphMPGNN')
         tag = 'causal_graph_mpgnn_time_decay_bias_mean'
     if args.epochs < 1 or args.profile_steps < 0 or (args.max_samples_per_split is not None and args.max_samples_per_split < 1):
@@ -86,8 +89,8 @@ def main(model_name='TripleMPGNN'):
               f'{datetime.now():%Y%m%d_%H%M%S}_{os.getpid()}').resolve()
     output.mkdir(parents=True, exist_ok=False)
     manifest = dict(model=model_name, mpgnn_operator_count=3 if triple else 1, fusion_aggregation='mean',
-        feature_aggregation='mean' if triple else 'ttcn' if ttcn else 'attention', feature_stream_count=2,
-        feature_parameter_sharing=not (triple or ttcn), query_attention_blocks=2,
+        feature_aggregation='mean' if triple else 'ttcn' if ttcn else 'variable_temporal_attention' if temporal else 'attention', feature_stream_count=2,
+        feature_parameter_sharing=not (triple or ttcn or temporal), query_attention_blocks=2,
         time_decay=args.time_decay, time_decay_scope='feature attention only' if args.time_decay else None,
         time_decay_formula='logit -= softplus(rate_head) * normalized_time_gap; static-source age=0' if args.time_decay else None,
         dcf_lag=False, seeds=list(SEEDS),

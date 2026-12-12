@@ -1,0 +1,207 @@
+{
+  "reference_ttcn_commit": "38266ce",
+  "new_model": "TemporalAttentionMPGNN",
+  "measured_at": "2026-12-12",
+  "cpu_threads": 1,
+  "warmup_steps": 1,
+  "measured_steps": 7,
+  "real_datasets": false,
+  "cuda_tested": false,
+  "cases": [
+    {
+      "torch": "2.15.0",
+      "device": "cpu",
+      "gpu": null,
+      "synthetic": true,
+      "batch_size": 32,
+      "history_points": 24,
+      "observed_nodes_per_sample": 336,
+      "query_nodes_per_sample": 48,
+      "scope": "model forward + masked MSE + backward; excludes data/optimizer/validation; different architectures/weights, not numerical parity",
+      "timings": {
+        "no_lag": {
+          "median_ms": 148.59633301966824,
+          "trials_ms": [
+            178.5509170149453,
+            155.6705409893766,
+            141.56045799609274,
+            143.44141600304283,
+            141.61241598776542,
+            148.59633301966824,
+            153.9679589914158
+          ],
+          "parameter_count": 36705,
+          "settings": {
+            "use_dcf_lag": false
+          },
+          "peak_cuda_allocated_bytes": null
+        },
+        "triple_mpgnn": {
+          "median_ms": 76.59012501244433,
+          "trials_ms": [
+            85.59987499029376,
+            88.13200000440702,
+            85.10166700580157,
+            76.59012501244433,
+            76.08349999645725,
+            76.20054198196158,
+            75.17658401047811
+          ],
+          "parameter_count": 45153,
+          "settings": {
+            "use_dcf_lag": false
+          },
+          "peak_cuda_allocated_bytes": null
+        },
+        "ttcn_mpgnn": {
+          "median_ms": 220.87629200541414,
+          "trials_ms": [
+            214.37058300944045,
+            242.63345799408853,
+            227.53037500660866,
+            220.87629200541414,
+            214.37304199207574,
+            214.71362499869429,
+            223.5349580005277
+          ],
+          "parameter_count": 52161,
+          "settings": {
+            "ttcn_window_size": 0.075
+          },
+          "peak_cuda_allocated_bytes": null
+        },
+        "temporal_attention_mpgnn": {
+          "median_ms": 102.24741700221784,
+          "trials_ms": [
+            111.51412499020807,
+            102.24741700221784,
+            105.67704201093875,
+            103.93737500999123,
+            87.2309579863213,
+            84.77874999516644,
+            98.63716701511294
+          ],
+          "parameter_count": 51393,
+          "settings": {
+            "use_dcf_lag": false
+          },
+          "peak_cuda_allocated_bytes": null
+        }
+      },
+      "speedup_vs_ttcn": 2.160213905458591
+    },
+    {
+      "torch": "2.15.0",
+      "device": "cpu",
+      "gpu": null,
+      "synthetic": true,
+      "batch_size": 32,
+      "history_points": 96,
+      "observed_nodes_per_sample": 1344,
+      "query_nodes_per_sample": 192,
+      "scope": "model forward + masked MSE + backward; excludes data/optimizer/validation; different architectures/weights, not numerical parity",
+      "timings": {
+        "triple_mpgnn": {
+          "median_ms": 549.7122919769026,
+          "trials_ms": [
+            564.1752500087023,
+            488.7904579809401,
+            576.5601670136675,
+            594.4444159977138,
+            549.7122919769026,
+            522.8586670127697,
+            495.19766701268964
+          ],
+          "parameter_count": 45153,
+          "settings": {
+            "use_dcf_lag": false
+          },
+          "peak_cuda_allocated_bytes": null
+        },
+        "ttcn_mpgnn": {
+          "median_ms": 1226.1018750141375,
+          "trials_ms": [
+            1218.4252080041915,
+            1228.5367499862332,
+            1226.1018750141375,
+            1253.5360410111025,
+            1231.1864579969551,
+            1158.9480830007233,
+            1222.6617919804994
+          ],
+          "parameter_count": 52161,
+          "settings": {
+            "ttcn_window_size": 0.075
+          },
+          "peak_cuda_allocated_bytes": null
+        },
+        "temporal_attention_mpgnn": {
+          "median_ms": 759.585749998223,
+          "trials_ms": [
+            732.6237089873757,
+            761.2007500138134,
+            759.585749998223,
+            787.1502080233768,
+            744.2083339847159,
+            693.7417919980362,
+            797.6077909988817
+          ],
+          "parameter_count": 51393,
+          "settings": {
+            "use_dcf_lag": false
+          },
+          "peak_cuda_allocated_bytes": null
+        }
+      },
+      "speedup_vs_ttcn": 1.6141717706223502
+    },
+    {
+      "torch": "2.15.0",
+      "device": "cpu",
+      "gpu": null,
+      "synthetic": true,
+      "batch_size": 192,
+      "history_points": 24,
+      "observed_nodes_per_sample": 336,
+      "query_nodes_per_sample": 48,
+      "scope": "model forward + masked MSE + backward; excludes data/optimizer/validation; different architectures/weights, not numerical parity",
+      "timings": {
+        "ttcn_mpgnn": {
+          "median_ms": 1386.0494580003433,
+          "trials_ms": [
+            1386.0494580003433,
+            1404.2165419959929,
+            1407.5574580056127,
+            1416.6384999989532,
+            1384.2179170169402,
+            1364.899666979909,
+            1352.3911670199595
+          ],
+          "parameter_count": 52161,
+          "settings": {
+            "ttcn_window_size": 0.075
+          },
+          "peak_cuda_allocated_bytes": null
+        },
+        "temporal_attention_mpgnn": {
+          "median_ms": 640.5265409848653,
+          "trials_ms": [
+            640.5265409848653,
+            617.7027910016477,
+            699.6171660139225,
+            605.9372909949161,
+            644.512750004651,
+            621.3569579995237,
+            641.9030420074705
+          ],
+          "parameter_count": 51393,
+          "settings": {
+            "use_dcf_lag": false
+          },
+          "peak_cuda_allocated_bytes": null
+        }
+      },
+      "speedup_vs_ttcn": 2.1639219756127073
+    }
+  ]
+}

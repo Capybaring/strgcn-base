@@ -1,5 +1,14 @@
-
 # STRGCN
+
+## 新实验入口
+
+变量内 temporal attention（数值投影＋时间编码），后拼接变量嵌入进入均值 MPGNN：
+`bash scripts/run_temporal_attention_mpgnn_multiseed.sh records --device cuda:2`。
+默认 seed=2025/2026/2027、JOBS=1、50轮，USHCN batch=192。
+
+一次顺序跑完新模型四数据集，再跑六基线除Activity外三数据集：
+`python -u scripts/run_temporal_then_six.py --device cuda:2 --data-root /home/ybhuo/hq/STRGCN/data/tpatch-data`。
+详见 [模型、公式、顺序实验与效率说明](docs/TEMPORAL_ATTENTION_MPGNN_zh.md)。
 
 TTCN 实验分支：`bash scripts/run_ttcn_mpgnn_multiseed.sh records --device cuda:0`。
 X/Y 同变量因果 TTCN 特征编码＋原均值 MPGNN 融合＋原查询，seed=2025/2026/2027；USHCN batch=192。

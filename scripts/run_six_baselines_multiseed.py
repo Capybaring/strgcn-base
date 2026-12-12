@@ -71,7 +71,7 @@ def main():
                    default=['activity','mimic','physionet','ushcn'])
     p.add_argument('--group',choices=['all','regular','irregular'],default='all')
     p.add_argument('--device',default='cpu')
-    p.add_argument('--jobs',type=int,choices=[1,2,3],default=3)
+    p.add_argument('--jobs',type=int,choices=[1,2,3],default=1)
     p.add_argument('--epochs',type=int,help='Omit to preserve original per-model epoch limits')
     p.add_argument('--plan-only',action='store_true')
     p.add_argument('--small-model',action='store_true')

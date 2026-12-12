@@ -203,6 +203,15 @@ class CausalGraphMPGNN(nn.Module):
             h = layer(h, h, t, t, valid, valid, types, types, static, static)
         return h
 
+    def encode_nodes(self, values, times, ids, static):
+        return self.encoder(torch.cat((values[..., None], self.time(times)*(~static)[..., None]), -1))+self.variable(ids)
+
+    def fuse_features(self, hy, hx, yt, xt, yv, historical_x, ytypes, xtypes,
+                      lag, yvar, xvar):
+        fused = self.fusion(hy, hx, yt, xt, yv, historical_x, ytypes, xtypes,
+                            lag=lag, yvar=yvar, xvar=xvar)
+        return fused, hx
+
     def protocol(self):
         return dict(architecture='CausalGraphMPGNN v1.9 classical DCF lag-assisted fusion' if self.use_dcf_lag else (
                 'CausalGraphMPGNN original additive time-decay attention bias' if self.use_time_decay else 'CausalGraphMPGNN v1.4 no-time-decay baseline'),
@@ -300,7 +309,7 @@ class CausalGraphMPGNN(nn.Module):
                 raise ValueError('Enable use_dcf_lag to estimate lag matrices')
             return lag
         types = self.node_type((~self.is_exo[ids]).long()+2*static.long())
-        h0 = self.encoder(torch.cat((values[..., None], self.time(times)*(~static)[..., None]), -1))+self.variable(ids)
+        h0 = self.encode_nodes(values, times, ids, static)
         h = h0.flatten(0, 1)[oi]
         tt = times.flatten()[oi]
         # Infinity padding maintains sorted source arrays for prefix search.
@@ -312,13 +321,13 @@ class CausalGraphMPGNN(nn.Module):
         xt, yt = sorted_times[0::2], tt[1::2]
         xv, yv = ov[0::2], ov[1::2]
         xtypes, ytypes = ty[0::2], ty[1::2]
-        fused = self.fusion(hy, hx, yt, xt, yv, historical_x, ytypes, xtypes,
-                            lag=lag, yvar=ids.flatten()[oi[1::2]], xvar=ids.flatten()[oi[0::2]])
+        fused, query_memory_x = self.fuse_features(hy, hx, yt, xt, yv, historical_x, ytypes, xtypes,
+                            lag, ids.flatten()[oi[1::2]], ids.flatten()[oi[0::2]])
         query_times, query_ids = times.flatten()[qi], ids.flatten()[qi]
         query = self.time(query_times)+self.variable(query_ids)
         query_types = self.node_type(torch.ones_like(query_ids))
         query = self.query_y(query, fused, query_times, yt, qv, yv, query_types, ytypes, st[1::2])
-        query = self.query_x(query, hx, query_times, tt[0::2], qv, xv, query_types, xtypes, st[0::2])
+        query = self.query_x(query, query_memory_x, query_times, tt[0::2], qv, xv, query_types, xtypes, st[0::2])
         prediction = torch.where(qv, self.readout(query).squeeze(-1), 0.)
         output = values.new_zeros(values.numel()).scatter_add(0, qi.flatten(), prediction.flatten())
         return output.reshape_as(values)[..., None]

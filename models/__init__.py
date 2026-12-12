@@ -9,6 +9,7 @@ from .STRGCN.DecayMPGNN import DecayMPGNN
 from .STRGCN.CausalGraphMPGNN import CausalGraphMPGNN
 from .STRGCN.TripleMPGNN import TripleMPGNN
 from .STRGCN.TTCNMPGNN import TTCNMPGNN
+from .STRGCN.TemporalAttentionMPGNN import TemporalAttentionMPGNN
 
 
 def __getattr__(name):
@@ -50,6 +51,7 @@ __all__ = [
     "CausalGraphMPGNN",
     "TripleMPGNN",
     "TTCNMPGNN",
+    "TemporalAttentionMPGNN",
     "STRGCNCLS",
     "GaussianBasedGraphAggregationMaskGenerator"
 ]

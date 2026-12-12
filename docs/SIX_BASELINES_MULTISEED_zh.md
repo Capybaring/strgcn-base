@@ -21,13 +21,14 @@ USHCN batch=192，其它三个=32，与当前原入口的源配置一致，不�
 cd /home/ybhuo/hq/STRGCN
 git pull --ff-only strgcn-base master
 TPATCH_DATA_ROOT=/home/ybhuo/hq/STRGCN/data/tpatch-data \
-JOBS=3 GROUP=all \
+JOBS=1 GROUP=all \
 bash scripts/run_six_baselines_multiseed.sh records --device cuda:2
 ```
 
-共72组独立训练，三个 seed 各启动一条执行队列，每条队列内顺序运行模型和数据集，
-最多同时训练3个模型，共享指定GPU，不是18或72个模型同时驻留。
-显存不足可设 JOBS=1。一条命令仍会完成全部实验。
+共72组独立训练，默认 JOBS=1：三个seed和各模型、数据集顺序运行，同一时间训练一个模型。
+如需三个seed并发可显式设 JOBS=3，但会共享指定GPU并竞争资源。
+如需先跑新 temporal attention 模型，再只补基线的 mimic/physionet/ushcn，
+使用 scripts/run_temporal_then_six.py，详见 docs/TEMPORAL_ATTENTION_MPGNN_zh.md。
 CPU、主机内存和磁盘也会共享，因此并行耗时不可作为单模型速度对照。
 
 单独跑三个规则或三个不规则模型：使用同一命令，GROUP=regular 或 GROUP=irregular。
