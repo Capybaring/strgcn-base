@@ -114,7 +114,8 @@ X/Y 两路分组传播，沿用原版共享 QKV/FFN 参数的实现；不是新�
 
 固定训练 seed=2025、2026、2027；数据划分仍为 split_seed=42。
 USHCN batch_size=192，Activity/MIMIC/PhysioNet=32，最多50轮并保留早停。
-旧环境变量 SEED、BATCH_SIZE、LAYERS、FUSION_AGGREGATION、LAG_DCF、TIME_DECAY 不改变本入口的固定方案。
+旧环境变量 SEED、BATCH_SIZE、LAYERS、FUSION_AGGREGATION、LAG_DCF 不改变本入口的固定方案。
+TIME_DECAY 默认0；显式 TIME_DECAY=1 可启用原始 attention 分数衰减偏置。
 
 ```bash
 cd /home/ybhuo/hq/STRGCN
@@ -148,3 +149,37 @@ python -m pytest -q tests/test_triple_mpgnn_multiseed.py tests/test_causal_graph
 验证覆盖两个架构的串行/并行配置、三个 seed×四数据集微型训练、结果汇总、失败处理，
 以及原有 attention/均值融合的数值、梯度、时间方向和输入模式检查。
 微型合成训练用于验证流程，不代表真实数据效果或真实 GPU 并发显存可用性。
+
+
+## 恢复 attention 时间衰减偏置：三个 seed
+
+专用入口 `scripts/run_causal_graph_mpgnn_decay_multiseed.sh` 固定开启 TIME_DECAY=1，
+即使环境中残留 TIME_DECAY=0 也会开启。沿用原有算子，不引入新的时间模块：
+
+`logit_ij_head = dot(Q_i_head, K_j_head)/sqrt(d_head) - softplus(rate_head)*(t_i-t_j)`
+
+再对合法来源做 softmax。时间不晚于接收端的约束保持不变，非法边为负无穷。
+rate 按 head 学习，原始参数初始化为0，因此初始实际衰减系数为 softplus(0)≈0.693。
+时间差使用现有归一化 batch_timestamp（USHCN 的月份除以48），不改变时间单位处理。
+静态基线 X 的来源 age=0；保留原固定零 K/V 来源。
+
+衰减仅作用于 X/Y 特征 attention（两路仍共享参数），不作用于均值 MPGNN 或两次查询 attention。
+DCF关闭，无GRU，保留原时间编码。此前的乘性门控、其它时间模块均不启用。
+三个训练 seed 为2025、2026、2027，数据划分固定42；四数据集、最多50轮、早停不变。
+USHCN batch=192，其它三个=32。
+
+```bash
+cd /home/ybhuo/hq/STRGCN
+git pull --ff-only strgcn-base master
+TPATCH_DATA_ROOT=/home/ybhuo/hq/STRGCN/data/tpatch-data \
+INPUT_MODE=FullExo EPOCHS=50 JOBS=3 PROFILE_STEPS=5 \
+bash scripts/run_causal_graph_mpgnn_decay_multiseed.sh records --device cuda:2
+```
+
+输出：`results/causal_graph_mpgnn_time_decay_bias_mean_seeds_2025_2026_2027_FullExo/<时间戳_PID>/`。
+各 seed 独立保存，summary_mean_std.csv 汇总 MSE/MAE 均值及样本标准差。
+JOBS=3 共享指定显卡；显存不足可用 JOBS=1。CHECKPOINT_MESSAGES=1 可启用 attention 重算。
+无衰减对照继续使用 `TIME_DECAY=0 bash scripts/run_causal_graph_mpgnn_multiseed.sh ...`。
+三路均值 MPGNN 不支持时间衰减；Python入口错误组合会被拒绝。
+
+验证包括显式 logits 数学/梯度对照、衰减仅在特征层、12份配置与三 seed×四数据集微型训练。

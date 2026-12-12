@@ -89,6 +89,10 @@ def main(model_name='CausalGraphMPGNN'):
             manifest.update(architecture_version='triple_mpgnn_attention_aggregation_v1',
                 execution_version='prefix_mean_features_chunked_attention_weighted_fusion_v1',
                 causal_protocol='within-role causal mean MPGNN; time-constrained historical X->Y attention-weighted MPGNN; unchanged historical/known-future X query')
+    if model_name == 'CausalGraphMPGNN' and args.time_decay and not args.dcf_lag:
+        manifest.update(architecture_version='causal_graph_mpgnn_additive_time_decay_bias_v1',
+            execution_version='causal_attention_logit_decay_prefix_mean_fusion_v1',
+            time_decay_scope='feature attention only; no decay in fusion or queries')
     (output/'manifest.json').write_text(json.dumps(manifest, indent=2))
     rows = []
     for mode in modes:

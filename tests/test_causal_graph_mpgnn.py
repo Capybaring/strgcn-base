@@ -326,3 +326,13 @@ def test_time_decay_flag_is_saved_in_manifest_and_effective_config(tmp_path,deca
     c=yaml.safe_load((out/'FullExo/ushcn/config.yaml').read_text())
     assert c['model_config']['model_params']['use_time_decay']==decay
     assert c['train_config']['trainer_params']['max_epoch_num']==50
+
+
+
+def test_additive_decay_is_feature_only():
+    m=model(use_time_decay=True)
+    assert all(layer.rate is not None for layer in m.layers)
+    assert m.query_y.rate is None and m.query_x.rate is None
+    assert isinstance(m.fusion,DirectedPrefixMPGNN) and m.lag_estimator is None
+    m(**batch()).square().sum().backward()
+    assert m.layers[0].rate.grad is not None and torch.isfinite(m.layers[0].rate.grad).all()

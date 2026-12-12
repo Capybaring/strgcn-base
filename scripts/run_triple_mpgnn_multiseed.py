@@ -53,7 +53,7 @@ def main(model_name='TripleMPGNN'):
     triple = model_name == 'TripleMPGNN'
     runner = 'run_triple_mpgnn.py' if triple else 'run_causal_graph_mpgnn.py'
     tag = 'triple_mpgnn_mean' if triple else 'causal_graph_mpgnn_no_time_decay_mean'
-    p = argparse.ArgumentParser(description=f'{model_name}: mean fusion, no DCF/time decay, seeds {SEEDS}')
+    p = argparse.ArgumentParser(description=f'{model_name}: mean fusion, DCF off, seeds {SEEDS}')
     p.add_argument('--output', type=Path)
     p.add_argument('--datasets', nargs='+', default=['activity', 'mimic', 'physionet', 'ushcn'],
                    choices=['activity', 'mimic', 'physionet', 'ushcn'])
@@ -65,10 +65,16 @@ def main(model_name='TripleMPGNN'):
     p.add_argument('--epochs', type=int, default=50)
     p.add_argument('--profile-steps', type=int, default=0)
     p.add_argument('--checkpoint', action='store_true')
+    p.add_argument('--time-decay', action='store_true',
+                   help='CausalGraphMPGNN only: additive per-head time-decay bias in feature attention')
     p.add_argument('--plan-only', action='store_true')
     p.add_argument('--small-model', action='store_true')
     p.add_argument('--max-samples-per-split', type=int)
     args = p.parse_args()
+    if args.time_decay:
+        if triple:
+            p.error('TripleMPGNN has no feature attention; time decay requires CausalGraphMPGNN')
+        tag = 'causal_graph_mpgnn_time_decay_bias_mean'
     if args.epochs < 1 or args.profile_steps < 0 or (args.max_samples_per_split is not None and args.max_samples_per_split < 1):
         p.error('Epoch/sample limits must be positive; profile steps must be nonnegative')
     if len(args.datasets) != len(set(args.datasets)):
@@ -79,7 +85,9 @@ def main(model_name='TripleMPGNN'):
     manifest = dict(model=model_name, mpgnn_operator_count=3 if triple else 1, fusion_aggregation='mean',
         feature_aggregation='mean' if triple else 'attention', feature_stream_count=2,
         feature_parameter_sharing=not triple, query_attention_blocks=2,
-        time_decay=False, dcf_lag=False, seeds=list(SEEDS),
+        time_decay=args.time_decay, time_decay_scope='feature attention only' if args.time_decay else None,
+        time_decay_formula='logit -= softplus(rate_head) * normalized_time_gap; static-source age=0' if args.time_decay else None,
+        dcf_lag=False, seeds=list(SEEDS),
         jobs=args.jobs, device=args.device, datasets=args.datasets, input_mode=args.input_mode,
         batch_sizes={d:192 if d=='ushcn' else 32 for d in args.datasets},
         split_seed=42, epochs=args.epochs, early_stopping=True, plan_only=args.plan_only,
@@ -98,7 +106,7 @@ def main(model_name='TripleMPGNN'):
             '--epochs', str(args.epochs), '--profile-steps', str(args.profile_steps)]
         if triple:
             command.extend(['--fusion-aggregation', 'mean'])
-        for flag in ('checkpoint', 'plan_only', 'small_model'):
+        for flag in ('checkpoint', 'plan_only', 'small_model', 'time_decay'):
             if getattr(args, flag): command.append('--'+flag.replace('_','-'))
         if args.max_samples_per_split:
             command.extend(['--max-samples-per-split', str(args.max_samples_per_split)])

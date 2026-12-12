@@ -6,6 +6,8 @@
 当前模型和三个不规则基线默认 USHCN batch size=192，其它三个记录数据集为32。
 批量命令不再统一设置 `BATCH_SIZE=32`；已导出该变量时先 `unset BATCH_SIZE`。
 
+恢复 attention 时间衰减偏置的三 seed 入口：`bash scripts/run_causal_graph_mpgnn_decay_multiseed.sh records --device cuda:2`。仅在特征 attention 分数中添加 `-softplus(rate)*时间差`，融合仍为均值 MPGNN，USHCN batch=192，seed=2025/2026/2027。详见 [说明](docs/CAUSAL_GRAPH_MPGNN_zh.md#恢复-attention-时间衰减偏置三个-seed)。
+
 新增双路 attention＋均值 MPGNN 多 seed 入口：`bash scripts/run_causal_graph_mpgnn_multiseed.sh records --device cuda:2`，固定训练 seed=2025/2026/2027，默认三进程并行，USHCN batch=192、其它=32；关闭 DCF/时间衰减，保留原时间约束和查询。详见 [说明](docs/CAUSAL_GRAPH_MPGNN_zh.md#双路-attention均值-mpgnn三-seed-并行实验)。
 
 新增三路均值 MPGNN 多 seed 入口：`bash scripts/run_triple_mpgnn_multiseed.sh records --device cuda:2`，固定训练 seed=2025/2026/2027，默认三进程并行，USHCN batch=192、其它=32；保存各 seed 结果和均值/标准差。详见 [多 seed 说明](docs/TRIPLE_MPGNN_zh.md#三路均值-mpgnn202520262027-多-seed-实验)。

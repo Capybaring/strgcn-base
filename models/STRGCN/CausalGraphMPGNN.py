@@ -199,7 +199,8 @@ class CausalGraphMPGNN(nn.Module):
         return nn.ModuleList([CausalGraphAttention(**options, time_decay=time_decay) for _ in range(depth)])
 
     def protocol(self):
-        return dict(architecture='CausalGraphMPGNN v1.9 classical DCF lag-assisted fusion' if self.use_dcf_lag else 'CausalGraphMPGNN v1.4 no-time-decay baseline',
+        return dict(architecture='CausalGraphMPGNN v1.9 classical DCF lag-assisted fusion' if self.use_dcf_lag else (
+                'CausalGraphMPGNN original additive time-decay attention bias' if self.use_time_decay else 'CausalGraphMPGNN v1.4 no-time-decay baseline'),
             feature_operator='shared QKV causal attention separately within X and Y; ' + (
                 'per-head -softplus(rate)*real_delta' if self.use_time_decay else 'no time-decay logit bias'),
             fusion='historical X -> historical Y ONLY; source-only MLP messages, lag-aligned weighted mean, residual MLP update' if self.use_dcf_lag else 'historical X -> historical Y ONLY; source-only MLP messages, legal-edge mean, residual MLP update',
