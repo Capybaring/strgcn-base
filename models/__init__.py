@@ -8,6 +8,7 @@ from .STRGCN.JointGraphTransformer import JointGraphTransformer
 from .STRGCN.DecayMPGNN import DecayMPGNN
 from .STRGCN.CausalGraphMPGNN import CausalGraphMPGNN
 from .STRGCN.TripleMPGNN import TripleMPGNN
+from .STRGCN.TTCNMPGNN import TTCNMPGNN
 
 
 def __getattr__(name):
@@ -48,6 +49,7 @@ __all__ = [
     "DecayMPGNN",
     "CausalGraphMPGNN",
     "TripleMPGNN",
+    "TTCNMPGNN",
     "STRGCNCLS",
     "GaussianBasedGraphAggregationMaskGenerator"
 ]

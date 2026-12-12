@@ -48,9 +48,11 @@ def main(model_name='CausalGraphMPGNN'):
     parser.add_argument('--no-checkpoint', action='store_true',
                         help='Trade more memory for less backward recomputation')
     args = parser.parse_args()
+    if model_name == 'TTCNMPGNN' and (args.dcf_lag or args.time_decay):
+        parser.error('TTCNMPGNN requires DCF and time decay off')
     if args.fusion_aggregation == 'attention' and (model_name != 'TripleMPGNN' or args.dcf_lag):
         parser.error('Attention aggregation requires TripleMPGNN with DCF disabled')
-    if model_name=='TripleMPGNN' and args.time_decay:
+    if model_name in ('TripleMPGNN','TTCNMPGNN') and args.time_decay:
         parser.error('TripleMPGNN has no time-decay operator')
     if args.dcf_bins < 2 or args.dcf_min_pairs < 1 or args.dcf_min_observations < 2:
         parser.error('DCF needs >=2 bins, >=1 pair/bin and >=2 observations/variable')
@@ -93,6 +95,10 @@ def main(model_name='CausalGraphMPGNN'):
         manifest.update(architecture_version='causal_graph_mpgnn_additive_time_decay_bias_v1',
             execution_version='causal_attention_logit_decay_prefix_mean_fusion_v1',
             time_decay_scope='feature attention only; no decay in fusion or queries')
+    if model_name == 'TTCNMPGNN':
+        manifest.update(architecture_version='causal_point_ttcn_mean_mpgnn_v1',
+            execution_version='length_bucket_prefix_ttcn_v1',
+            causal_protocol='per-variable local causal TTCN; historical X->Y mean MPGNN; unchanged queries')
     (output/'manifest.json').write_text(json.dumps(manifest, indent=2))
     rows = []
     for mode in modes:

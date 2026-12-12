@@ -198,6 +198,11 @@ class CausalGraphMPGNN(nn.Module):
     def build_feature_layers(self, depth, options, time_decay):
         return nn.ModuleList([CausalGraphAttention(**options, time_decay=time_decay) for _ in range(depth)])
 
+    def encode_features(self, h, t, valid, types, static, var, values):
+        for layer in self.layers:
+            h = layer(h, h, t, t, valid, valid, types, types, static, static)
+        return h
+
     def protocol(self):
         return dict(architecture='CausalGraphMPGNN v1.9 classical DCF lag-assisted fusion' if self.use_dcf_lag else (
                 'CausalGraphMPGNN original additive time-decay attention bias' if self.use_time_decay else 'CausalGraphMPGNN v1.4 no-time-decay baseline'),
@@ -302,8 +307,7 @@ class CausalGraphMPGNN(nn.Module):
         sorted_times = torch.where(ov, tt, float('inf'))
         st = static.flatten()[oi] & ov
         ty = types.flatten(0, 1)[oi]
-        for layer in self.layers:
-            h = layer(h, h, tt, tt, ov, ov, ty, ty, st, st)
+        h = self.encode_features(h, tt, ov, ty, st, ids.flatten()[oi], values.flatten()[oi])
         hx, hy = h[0::2], h[1::2]
         xt, yt = sorted_times[0::2], tt[1::2]
         xv, yv = ov[0::2], ov[1::2]

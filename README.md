@@ -1,6 +1,10 @@
 
 # STRGCN
 
+TTCN 实验分支：`bash scripts/run_ttcn_mpgnn_multiseed.sh records --device cuda:0`。
+X/Y 同变量因果 TTCN 特征编码＋原均值 MPGNN 融合＋原查询，seed=2025/2026/2027；USHCN batch=192。
+这是 t-PatchGNN TTCN 的因果观测点适配，详见 [实现与边界](docs/TTCN_MPGNN_zh.md)。
+
 ## 三路 MPGNN 对照版本
 
 当前模型和三个不规则基线默认 USHCN batch size=192，其它三个记录数据集为32。
