@@ -2,6 +2,10 @@
 
 ## 新实验入口
 
+新增 temporal attention 后接 X-X/Y-Y/X-Y 三路均值 MPGNN：
+`bash scripts/run_temporal_triple_mpgnn_multiseed.sh records --device cuda:2`。
+三个seed、四数据集、JOBS=1、USHCN batch=192，详见 [说明](docs/TEMPORAL_TRIPLE_MPGNN_zh.md)。
+
 变量内 temporal attention（数值投影＋时间编码），后拼接变量嵌入进入均值 MPGNN：
 `bash scripts/run_temporal_attention_mpgnn_multiseed.sh records --device cuda:2`。
 默认 seed=2025/2026/2027、JOBS=1、50轮，USHCN batch=192。

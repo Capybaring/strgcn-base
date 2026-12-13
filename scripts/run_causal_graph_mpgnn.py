@@ -48,7 +48,7 @@ def main(model_name='CausalGraphMPGNN'):
     parser.add_argument('--no-checkpoint', action='store_true',
                         help='Trade more memory for less backward recomputation')
     args = parser.parse_args()
-    if model_name in ('TTCNMPGNN','TemporalAttentionMPGNN') and (args.dcf_lag or args.time_decay):
+    if model_name in ('TTCNMPGNN','TemporalAttentionMPGNN','TemporalTripleMPGNN') and (args.dcf_lag or args.time_decay):
         parser.error('TTCN/temporal attention experiments require DCF and time decay off')
     if args.fusion_aggregation == 'attention' and (model_name != 'TripleMPGNN' or args.dcf_lag):
         parser.error('Attention aggregation requires TripleMPGNN with DCF disabled')
@@ -99,6 +99,11 @@ def main(model_name='CausalGraphMPGNN'):
         manifest.update(architecture_version='variable_temporal_attention_late_identity_mpgnn_v1',
             execution_version='per_variable_causal_sdpa_concat_variable_prefix_mean_fusion',
             causal_protocol='same-variable causal temporal attention; late variable concatenation; historical X->Y prefix mean; unchanged queries')
+    if model_name == 'TemporalTripleMPGNN':
+        manifest.update(architecture_version='temporal_attention_triple_mean_mpgnn_v1',
+            execution_version='per_variable_causal_sdpa_then_parallel_role_prefix_means_then_directed_fusion',
+            mpgnn_operator_count=3,
+            causal_protocol='per-variable causal attention; parallel causal X-X/Y-Y MPGNN; historical X->Y; unchanged queries')
     if model_name == 'TTCNMPGNN':
         manifest.update(architecture_version='causal_point_ttcn_mean_mpgnn_v1',
             execution_version='length_bucket_prefix_ttcn_v1',
