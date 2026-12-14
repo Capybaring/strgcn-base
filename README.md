@@ -2,6 +2,10 @@
 
 ## 新实验入口
 
+全变量单图 MPGNN 消融（替换角色感知三路交互）：
+`bash scripts/run_temporal_joint_mpgnn_multiseed.sh records --device cuda:2`。
+保留变量内 temporal attention 和查询端，图内不区分 X/Y、无角色嵌入；详见 [说明](docs/TEMPORAL_JOINT_MPGNN_zh.md)。
+
 新增 temporal attention 后接 X-X/Y-Y/X-Y 三路均值 MPGNN：
 `bash scripts/run_temporal_triple_mpgnn_multiseed.sh records --device cuda:2`。
 三个seed、四数据集、JOBS=1、USHCN batch=192，详见 [说明](docs/TEMPORAL_TRIPLE_MPGNN_zh.md)。
