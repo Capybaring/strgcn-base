@@ -77,7 +77,9 @@ class RegularForecast(nn.Module):
 
     def forward(self, batch_value, batch_var_idx, batch_pred_mask, batch_pad_mask,
                 batch_backbone_regular_history, batch_backbone_regular_future,
-                batch_backbone_regular_position, **unused):
+                batch_backbone_regular_position,
+                batch_backbone_regular_left_index=None, batch_backbone_regular_right_index=None,
+                batch_backbone_regular_weight=None, batch_backbone_regular_mask=None, **unused):
         h, f = batch_backbone_regular_history, batch_backbone_regular_future
         n = len(self.targets)
         if self.method == 'DAG':
@@ -94,6 +96,18 @@ class RegularForecast(nn.Module):
             out = torch.cat(outputs, -1)
             if self.future_fusion is not None:
                 out = self.future_fusion(torch.cat([out,f], -1))
+        if all(v is not None for v in (batch_backbone_regular_left_index,
+                batch_backbone_regular_right_index, batch_backbone_regular_weight,
+                batch_backbone_regular_mask)):
+            # Geometry was validated on CPU before training; only predictions
+            # change, so reuse precomputed gather indices and linear weights.
+            flat = out.reshape(out.shape[0], -1)
+            lo = flat.gather(1, batch_backbone_regular_left_index)
+            hi = flat.gather(1, batch_backbone_regular_right_index)
+            w = batch_backbone_regular_weight.to(out.dtype)
+            selected = (batch_backbone_regular_mask & batch_pred_mask.bool()
+                        & batch_pad_mask.bool())
+            return torch.where(selected, lo*(1-w)+hi*w, 0.).unsqueeze(-1)
         return align_regular_predictions(out, batch_var_idx, batch_pred_mask,
             batch_pad_mask, batch_backbone_regular_position, self.target_columns).unsqueeze(-1)
 

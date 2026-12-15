@@ -177,14 +177,45 @@ python -m pytest tests/test_regular_baselines.py -q
 目标列映射为非持久 buffer，不增加参数，不改变旧 checkpoint 的 state_dict。
 DAG 原生 core、CrossLinear/XLinears 每目标独立 core、未来融合 MLP、损失和 batch 不变。
 
-`RegularGridDataset` 默认 `cache_grid: true`：首次遇到窗口时生成 CPU 历史/未来网格和
-查询位置，后续轮次复用。缓存按样本内容、时间原点和可用性/插值设置区分，
-shuffle、batch padding 改变不影响命中；原始样本值发生变化会重新生成。
-监督值和 mask 每次仍由原始样本生成，不缓存预测或模型状态。
+`RegularGridDataset` 默认 `cache_grid: true`。现在按以下顺序执行：
 
-这是每个数据集实例的内存缓存；不跨模型进程、seed 或不同 split 共享，也不写入数据目录。
-MIMIC 全部 split 的 float32 历史/未来网格约占 1.12 GiB，另有查询位置及字典开销。
-多 worker 时各 worker 会持有自己的缓存；默认 num_workers=0 保持不变。
-内存紧张时在 YAML 的 `data_config.dataset_params` 中设置 `cache_grid: false`，
-或给 `run_regular_baselines.py` 添加 `--no-grid-cache`。`clear_grid_cache()` 可显式释放缓存。
-本次不改变 AMP、batch、worker 数、早停或模型结构。
+1. 按原协议划分数据并完成输入归一化。
+2. 在模型构造和训练前，一次性准备 train / valid / test 三个 split 的规则网格。
+3. 同时生成输出插值的左右索引、系数和目标 mask，并在 CPU 检查查询范围。
+4. 保存磁盘缓存；训练从第一个 epoch 起只读取预计算结果。
+
+默认缓存目录为仓库根目录的 `cache/regular_grid_v2/`（已被 git 忽略）。
+文件按 split、完整数据内容（包括实际划分、输入值和归一化统计）、变量身份/顺序、
+X 可用性、插值方式、网格设置和实现版本计算指纹。
+缓存不包含模型/优化器参数，也不依赖模型名或训练 seed；因此相同输入设置下，
+DAG / CrossLinear / XLinears 及不同训练 seed 共享同一份预处理结果。
+改变数据划分或输入设置会自动生成新缓存，train / valid / test 分开保存。
+并行 seed 通过文件锁协调构建，临时文件完成后原子替换，避免读取半写入结果。
+
+运行日志 `REGULAR_GRID_CACHE built` 表示新生成，`loaded` 表示复用。
+三份缓存准备日志出现在 `Start training.` 之前，耗时单独记录在
+`metrics.json` 的 `protocol.regular_grid.cache_preparation` 中。
+新运行仍要读取数据、拟合原协议下的 scaler、校验数据指纹并加载缓存；
+不是完全零启动开销，但不会重新插值。
+
+```bash
+python scripts/run_regular_baselines.py \
+  --config config/TPatchQueryFusion/tpatch/mimic.yaml \
+  --data-root ./data/tpatch-data --output ./results/regular_mimic_precomputed \
+  --models DAG CrossLinear XLinears --interpolation linear --device cuda:2
+```
+
+可用 `--grid-cache-dir /path/to/shared/cache` 指定共享缓存目录，或在 YAML 的
+`data_config.dataset_params.grid_cache_dir` 中设置。六基线 multi-seed 入口无需更改命令，
+规则模型自动使用默认共享目录。
+
+MIMIC 全部 split 的 float32 历史/未来网格约占 1.12 GiB，此外还有查询位置、
+索引、系数、mask 及字典开销；磁盘和 CPU 内存均需容纳这些数据。
+缓存载入后保存在 CPU 内存。默认 worker 数不变；多 worker 会增加内存需求。
+磁盘缓存保存静态输入和时间几何，不保存预测；每步仍将当前预测按预计算系数对齐后计算原损失。
+
+内存或磁盘紧张时可在 YAML 中设置 `cache_grid: false`，或添加 `--no-grid-cache`，
+恢复每 batch 的输入生成（仍使用批量输出插值）。`clear_grid_cache()` 仅清理当前实例的内存，
+不会删除共享磁盘文件。直接构造 Dataset 的调用者可显式调用 `prepare_grid_cache()`。
+不调用该方法时仍兼容按需缓存方式。
+本次不改变 AMP、batch、worker 数、早停或基础模型结构。

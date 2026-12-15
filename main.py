@@ -237,6 +237,12 @@ def main(args):
         test_data, type="test", **data_config["dataset_params"], global_args=global_args
     )
 
+    if data_config['dataset_name'] == 'RegularGridDataset':
+        # Materialize ALL splits after input scaling, before any model/training
+        # work. Compatible models/seeds reuse these same disk archives.
+        for regular_dataset in (train_dataset, valid_dataset, test_dataset):
+            regular_dataset.prepare_grid_cache()
+
     if args.distributed:
         train_sampler = DistributedSampler(train_dataset)
         valid_sampler = DistributedSampler(valid_dataset, shuffle=False)

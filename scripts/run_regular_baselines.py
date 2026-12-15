@@ -25,7 +25,8 @@ def parser():
     p.add_argument('--interpolation', choices=['locf','linear'], default='locf',
                    help='Regular-grid input filling: causal LOCF or window-local linear interpolation')
     p.add_argument('--grid-cache', action=argparse.BooleanOptionalAction, default=True,
-                   help='Cache CPU regular grids within each dataset instance; disable to save RAM')
+                   help='Precompute all splits before training and reuse shared disk archives')
+    p.add_argument('--grid-cache-dir', type=Path, help='Shared preprocessing cache directory')
     p.add_argument('--mode', choices=['FullExo','HistExo','NoExo'], default='FullExo')
     p.add_argument('--native-history-only', action='store_true', help='Disable future MLP for CrossLinear/XLinears; requires HistExo or NoExo')
     p.add_argument('--data', type=Path, help='Override processed NPZ')
@@ -60,6 +61,8 @@ def main(argv=None):
         d['dataset_name'] = 'RegularGridDataset'
         d['dataset_params'] = dict(seq_len=a.seq_len, interpolation=a.interpolation, cache_grid=a.grid_cache, use_exogenous=a.mode != 'NoExo',
                                   known_future_exogenous_var_ids=known if a.mode == 'FullExo' else [])
+        if a.grid_cache_dir is not None:
+            d['dataset_params']['grid_cache_dir'] = str(a.grid_cache_dir.resolve())
         d['dataloader_params'].update(drop_last=False)
         c['model_config'] = dict(model_name=name,model_params=dict(future_fusion=not a.native_history_only))
         if a.small_model:
