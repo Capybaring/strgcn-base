@@ -40,4 +40,9 @@ class TemporalTripleMPGNN(TemporalAttentionMPGNN):
             variable_embedding_scope='after temporal attention; explicitly concatenated into all three MPGNN inputs and X query memory',
             fusion='updated historical X -> updated historical Y only; prefix mean; no future X -> historical Y',
             parameter_count=sum(p.numel() for p in self.parameters()))
+        if not self.is_exo.any():
+            result.update(active_mpgnn_message_branches=['Y-Y'],
+                inactive_message_branches=['X-X', 'X-Y', 'query-X'],
+                empty_exogenous=True,
+                fusion_fallback='existing residual projection of [updated Y || variable identity]; no X messages')
         return result

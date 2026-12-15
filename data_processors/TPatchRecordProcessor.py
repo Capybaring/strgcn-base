@@ -22,9 +22,14 @@ TASKS = {
 class TPatchRecordProcessor:
     def __init__(self, global_args, dataset, data_root='data/tpatch-data',
                  roles_path=None, split_seed=42, max_records=None,
-                 max_samples_per_split=None, **kwargs):
+                 max_samples_per_split=None, all_variables_as_targets=False, **kwargs):
         if dataset not in TASKS:
             raise ValueError(f'dataset must be one of {list(TASKS)}')
+        if not isinstance(all_variables_as_targets, bool):
+            raise ValueError('all_variables_as_targets must be a boolean')
+        if all_variables_as_targets and dataset != 'ushcn':
+            raise ValueError('all_variables_as_targets is currently an isolated USHCN experiment')
+        self.all_variables_as_targets = all_variables_as_targets
         self.global_args, self.dataset = global_args, dataset
         self.root = Path(global_args.get('tpatch_data_root', data_root))
         role_name = 'physionet2012' if dataset == 'physionet' else dataset
@@ -125,10 +130,12 @@ class TPatchRecordProcessor:
         for v in variables:
             if v['role'] != ('exogenous' if v['index'] in exo else 'endogenous'):
                 raise ValueError('Role names disagree with role index arrays')
+        if self.all_variables_as_targets:
+            exo, endo = [], list(range(dim))
         # Keep unresolved original columns in the schema, but do not silently train on them.
         excluded = [52, 76] if self.dataset == 'mimic' else []
         targets = [j for j in endo if j not in excluded]
-        if not targets or not exo:
+        if not targets or (not exo and not self.all_variables_as_targets):
             raise ValueError('Task requires both nonempty target and conditioning groups')
         records, paths = self._load(dim)
         seen, test = train_test_split(records, train_size=.8, random_state=self.seed, shuffle=True)
@@ -145,6 +152,8 @@ class TPatchRecordProcessor:
                 history_native=history, forecast_native=forecast, duration_native=history + forecast,
                 time_unit=unit, time_scale=48. if self.dataset == 'ushcn' else history + forecast,
                 preserve_record_time=self.dataset == 'ushcn', zero_as_missing=False)
+            if self.all_variables_as_targets:
+                result[f'{split}_data']['all_variables_as_targets'] = True
             summary[split] = dict(source_records=len(subset), tasks=len(windows),
                                   skipped_empty_tasks=rejected)
         result['seen_data'] = dict(result['train_data'], records=train + valid)
@@ -154,7 +163,10 @@ class TPatchRecordProcessor:
                 split='80% seen/20% test shuffled, then first 75% seen train/25% valid; split before chunking',
                 history=history, forecast=forecast, time_unit=unit,
                 source_files=[str(p) for p in paths], roles_file=str(self.roles_path),
-                condition='oracle_true_future_X_plus_valid_baseline',
+                condition=('all_variable_history_only_forecast_all_variables' if self.all_variables_as_targets
+                           else 'oracle_true_future_X_plus_valid_baseline'),
+                all_variables_as_targets=self.all_variables_as_targets,
+                effective_target_ids=targets, effective_exogenous_ids=exo,
                 excluded_target_ids=excluded, normalization_fit='seen_records_train_plus_valid_no_test',
                 record_time_order='stable sort; duplicate-time observations retained',
                 unit_of_split='source_record (not subject-grouped for Activity, matching t-PatchGNN)'))

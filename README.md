@@ -2,6 +2,10 @@
 
 ## 新实验入口
 
+USHCN 五变量全部预测、仅历史输入（六基线 + TemporalTripleMPGNN）：
+`bash scripts/run_ushcn_all_targets.sh --device cuda:2`。
+独立协议和结果目录，三seed共21次顺序训练，详见 [说明](docs/USHCN_ALL_TARGETS_zh.md)。
+
 全变量单图 MPGNN 消融（替换角色感知三路交互）：
 `bash scripts/run_temporal_joint_mpgnn_multiseed.sh records --device cuda:2`。
 保留变量内 temporal attention 和查询端，图内不区分 X/Y、无角色嵌入；详见 [说明](docs/TEMPORAL_JOINT_MPGNN_zh.md)。
