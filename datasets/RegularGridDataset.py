@@ -1,5 +1,6 @@
 """Regularize each existing window independently; keep original Y queries as labels."""
 import math
+import hashlib
 import torch
 from .TPatchRecordDataset import TPatchRecordDataset
 
@@ -42,12 +43,16 @@ def linear_value(time, value, grid):
 
 
 class RegularGridDataset(TPatchRecordDataset):
-    def __init__(self, *args, seq_len=96, interpolation="locf", **kwargs):
+    def __init__(self, *args, seq_len=96, interpolation="locf", cache_grid=True, **kwargs):
         super().__init__(*args, **kwargs)
         if not isinstance(seq_len, int) or seq_len < 2:
             raise ValueError('seq_len must be an integer >= 2')
         if interpolation not in ("locf", "linear"):
             raise ValueError("interpolation must be locf or linear")
+        if not isinstance(cache_grid, bool):
+            raise ValueError('cache_grid must be true or false')
+        self.cache_grid = cache_grid
+        self._grid_cache = {}
         self.interpolation = interpolation
         self.interpolate = linear_value if interpolation == "linear" else previous_value
         p = self.packet
@@ -71,7 +76,8 @@ class RegularGridDataset(TPatchRecordDataset):
             future_availability='declared known forecast trajectory available at forecast origin',
             output_alignment='linear interpolation to original observed Y queries; no imputed labels',
             prediction_interpolation='linear',
-            metric_alignment='interpolate predictions to original future Y timestamps before train/valid/test loss; original labels and masks only')
+            metric_alignment='interpolate predictions to original future Y timestamps before train/valid/test loss; original labels and masks only',
+            cache_grid=cache_grid, grid_cache_scope='dataset instance; CPU grids only; content-addressed')
 
     def __getitem__(self, index):
         if self.is_record:
@@ -84,6 +90,21 @@ class RegularGridDataset(TPatchRecordDataset):
             origin = 0.
         return sample, origin
 
+    def clear_grid_cache(self):
+        self._grid_cache.clear()
+
+    def _grid_key(self, sample, origin):
+        # Hash current sample content instead of its index: callers can mutate
+        # archive/scaler values or reorder samples without receiving stale grids.
+        digest = hashlib.blake2b(digest_size=32)
+        digest.update(sample.detach().contiguous().numpy().tobytes())
+        metadata = (tuple(sample.shape), str(sample.dtype), origin, self.seq_len,
+                    self.pred_len, self.history, self.duration, self.scale,
+                    self.interpolation, self.is_record, tuple(self.targets), tuple(self.exo),
+                    tuple(sorted(self.known_future_exogenous_var_ids)), self.use_exogenous)
+        digest.update(repr(metadata).encode())
+        return digest.digest()
+
     def long_collate_fn(self, batch):
         samples, origins = zip(*batch)
         out = super().long_collate_fn(list(samples))
@@ -92,6 +113,15 @@ class RegularGridDataset(TPatchRecordDataset):
         fg = self.history/self.scale + torch.arange(self.pred_len, dtype=torch.float64)*step
         hs, fs, positions = [], [], []
         for b, origin in enumerate(origins):
+            key = self._grid_key(samples[b], origin) if self.cache_grid else None
+            cached = self._grid_cache.get(key) if key is not None else None
+            if cached is not None:
+                history, future_grid, position = cached
+                hs.append(history)
+                fs.append(future_grid)
+                positions.append(torch.nn.functional.pad(position,
+                    (0, out['batch_value'].shape[1]-len(position))))
+                continue
             # Use original sample times, preserving processed float64 precision.
             time = samples[b][:, 0].double()-origin
             n = len(time)
@@ -110,9 +140,11 @@ class RegularGridDataset(TPatchRecordDataset):
                 future.append(self.interpolate(time[take], value[take], fg))
             hs.append(torch.stack(columns, -1))
             fs.append(torch.stack(future, -1) if future else value.new_zeros(self.pred_len, 0))
-            pos = torch.zeros(out['batch_value'].shape[1], dtype=torch.float64)
-            pos[:n] = (time-self.history/self.scale)/step
-            positions.append(pos)
+            position = (time-self.history/self.scale)/step
+            positions.append(torch.nn.functional.pad(position,
+                (0, out['batch_value'].shape[1]-n)))
+            if key is not None:
+                self._grid_cache[key] = (hs[-1], fs[-1], position)
         out.update(batch_backbone_regular_history=torch.stack(hs),
                    batch_backbone_regular_future=torch.stack(fs),
                    batch_backbone_regular_position=torch.stack(positions))

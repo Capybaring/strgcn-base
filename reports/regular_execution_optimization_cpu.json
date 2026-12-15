@@ -1,0 +1,20 @@
+{
+  "scope": "synthetic CPU microbenchmarks; not GPU/full-training speedup",
+  "threads": 1,
+  "alignment": {
+    "batch": 32,
+    "targets": 52,
+    "forecast_length": 97,
+    "nodes": 1024,
+    "legacy_forward_backward_ms": 335.4944169986993,
+    "batched_forward_backward_ms": 1.0575420456007123
+  },
+  "collation": {
+    "batch": 32,
+    "targets": 52,
+    "exogenous": 42,
+    "uncached_ms": 390.40187501814216,
+    "warm_cache_ms": 28.544208966195583,
+    "cached_windows": 32
+  }
+}

@@ -169,3 +169,22 @@ python -m pytest tests/test_regular_baselines.py -q
 
 只有显式传入 `--batch-size` 才覆盖 batch size；`--small-model` 只缩小模型，不改 batch。
 完整实验使用默认训练轮数，诊断可显式给 `--epochs 1 --small-model --max-samples-per-split 2`。
+
+## 执行优化（不改基础模型）
+
+规则网格预测到原始 Y 查询时间的映射已改为批量索引，保留目标变量顺序、线性插值、
+端点处理、mask 和梯度语义。位置越界检查由逐样本/变量改为一次批量检查。
+目标列映射为非持久 buffer，不增加参数，不改变旧 checkpoint 的 state_dict。
+DAG 原生 core、CrossLinear/XLinears 每目标独立 core、未来融合 MLP、损失和 batch 不变。
+
+`RegularGridDataset` 默认 `cache_grid: true`：首次遇到窗口时生成 CPU 历史/未来网格和
+查询位置，后续轮次复用。缓存按样本内容、时间原点和可用性/插值设置区分，
+shuffle、batch padding 改变不影响命中；原始样本值发生变化会重新生成。
+监督值和 mask 每次仍由原始样本生成，不缓存预测或模型状态。
+
+这是每个数据集实例的内存缓存；不跨模型进程、seed 或不同 split 共享，也不写入数据目录。
+MIMIC 全部 split 的 float32 历史/未来网格约占 1.12 GiB，另有查询位置及字典开销。
+多 worker 时各 worker 会持有自己的缓存；默认 num_workers=0 保持不变。
+内存紧张时在 YAML 的 `data_config.dataset_params` 中设置 `cache_grid: false`，
+或给 `run_regular_baselines.py` 添加 `--no-grid-cache`。`clear_grid_cache()` 可显式释放缓存。
+本次不改变 AMP、batch、worker 数、早停或模型结构。

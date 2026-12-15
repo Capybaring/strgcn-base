@@ -7,6 +7,33 @@ from baseline.crosslinear_irregular.vendor.model import Model as CrossLinearCore
 from .vendor.xlinear import Model as XLinearCore
 
 
+def align_regular_predictions(out, var_idx, pred_mask, pad_mask, position, columns):
+    """Same linear interpolation at original Y times, without B-by-Y loops.
+
+    Ignore non-target/padded positions (which may contain NaNs) exactly as the
+    original per-variable selector did. One bounds check replaces thousands of
+    data-dependent CUDA scalar checks. Target order need not match variable IDs.
+    """
+    ids = var_idx.long()
+    in_range = (ids >= 0) & (ids < len(columns))
+    target = columns[ids.clamp(0, len(columns)-1)]
+    selected = pred_mask.bool() & pad_mask.bool() & in_range & (target >= 0)
+    pos = torch.where(selected, position, 0.)
+    length = out.shape[1]
+    invalid = ~torch.isfinite(pos) | (pos < -1e-5) | (pos > length-1+1e-5)
+    if invalid.any():
+        raise ValueError('Y queries outside regular forecast grid')
+    pos = pos.clamp(0, length-1)
+    left = pos.floor().long()
+    right = (left+1).clamp_max(length-1)
+    weight = (pos-left).to(out.dtype)
+    target = target.clamp_min(0)
+    flat = out.reshape(out.shape[0], -1)
+    lo = flat.gather(1, left*out.shape[2]+target)
+    hi = flat.gather(1, right*out.shape[2]+target)
+    return torch.where(selected, lo*(1-weight)+hi*weight, 0.)
+
+
 class RegularForecast(nn.Module):
     def __init__(self, global_args, method, d_model=64, d_ff=128, patch_len=16,
                  n_heads=4, e_layers=2, dropout=.1, future_fusion=True):
@@ -16,6 +43,10 @@ class RegularForecast(nn.Module):
         self.length = g['pred_len']
         self.method = method
         n, x = len(self.targets), len(self.exo)
+        # Derived metadata only: old model checkpoints remain loadable unchanged.
+        columns = torch.full((max(self.targets+self.exo)+1,), -1, dtype=torch.long)
+        columns[self.targets] = torch.arange(n)
+        self.register_buffer('target_columns', columns, persistent=False)
         if min(d_model, d_ff, patch_len, n_heads, e_layers) < 1:
             raise ValueError('Model dimensions must be positive')
         if not 0 <= dropout < 1:
@@ -63,20 +94,8 @@ class RegularForecast(nn.Module):
             out = torch.cat(outputs, -1)
             if self.future_fusion is not None:
                 out = self.future_fusion(torch.cat([out,f], -1))
-        # Both training and evaluation receive predictions at original Y times.
-        # Interpolate forecasts only; batch_value contains untouched supervision.
-        result = out.new_zeros(batch_value.shape)
-        for b in range(len(out)):
-            for j, vid in enumerate(self.targets):
-                take = batch_pred_mask[b].bool() & batch_pad_mask[b].bool() & (batch_var_idx[b] == vid)
-                pos = batch_backbone_regular_position[b,take]
-                if not torch.isfinite(pos).all() or (pos < -1e-5).any() or (pos > self.length-1+1e-5).any():
-                    raise ValueError('Y queries outside regular forecast grid')
-                pos = pos.clamp(0,self.length-1)
-                left = pos.floor().long(); right = (left+1).clamp_max(self.length-1)
-                weight = (pos-left).to(out.dtype)
-                result[b,take] = out[b,left,j]*(1-weight)+out[b,right,j]*weight
-        return result.unsqueeze(-1)
+        return align_regular_predictions(out, batch_var_idx, batch_pred_mask,
+            batch_pad_mask, batch_backbone_regular_position, self.target_columns).unsqueeze(-1)
 
     def auxiliary_loss(self):
         return self.additional_loss if self.additional_loss is not None else 0.
