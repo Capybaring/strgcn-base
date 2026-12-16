@@ -33,7 +33,7 @@ def build_config(model, seed, args):
         d['data_processor_params']['max_samples_per_split'] = args.max_samples_per_split
     if model in REGULAR:
         d['dataset_name'] = 'RegularGridDataset'
-        d['dataset_params'] = dict(seq_len=8 if args.small_model else 96,
+        d['dataset_params'] = dict(seq_len=8 if args.small_model else args.seq_len,
             interpolation='linear', use_exogenous=False, known_future_exogenous_var_ids=[])
         c['model_config'] = dict(model_name=model, model_params=dict(future_fusion=False))
         if args.small_model:
@@ -91,6 +91,8 @@ def main():
     p.add_argument('--device', default='cpu')
     p.add_argument('--seeds', type=int, nargs='+', default=[2025, 2026, 2027])
     p.add_argument('--models', choices=MODELS, nargs='+', default=list(MODELS))
+    p.add_argument('--seq-len', type=int, default=48,
+                   help='Regular baselines only: history grid points over 24 months (default 48)')
     p.add_argument('--epochs', type=int, help='Otherwise baselines=30, proposed model=50; original early stopping')
     p.add_argument('--profile-steps', type=int, default=0)
     p.add_argument('--max-samples-per-split', type=int)
@@ -99,6 +101,8 @@ def main():
     args = p.parse_args()
     if len(set(args.seeds)) != len(args.seeds) or len(set(args.models)) != len(args.models):
         p.error('Duplicate seeds/models')
+    if args.seq_len < 2:
+        p.error('--seq-len must be >= 2')
     if args.profile_steps < 0 or any(v is not None and v < 1 for v in (args.epochs, args.max_samples_per_split)):
         p.error('Epochs/sample limits must be positive and profile steps nonnegative')
     out = (args.output or ROOT/'results'/'ushcn_all_targets_history_only'/
@@ -107,6 +111,8 @@ def main():
     manifest = dict(dataset='ushcn', target_ids=list(range(5)), target_names=VARIABLES,
         exogenous_ids=[], known_future_exogenous_var_ids=[], all_variables_as_targets=True,
         models=args.models, seeds=args.seeds, batch_size=192, split_seed=42,
+        regular_seq_len=8 if args.small_model else args.seq_len,
+        regular_history_months=24, regular_forecast_months=1,
         native_regularization='retained (including mTAN KL)', role_file_unchanged=True,
         diagnostic=bool(args.small_model or args.max_samples_per_split or
                         (args.epochs is not None and args.epochs < 30)),

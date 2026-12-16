@@ -2,6 +2,9 @@
 
 ## 新实验入口
 
+USHCN 全五变量、只跑三个规则模型（默认48点历史网格）：
+`bash scripts/run_ushcn_all_targets_regular.sh --device cuda:2`，三seed共9次训练。
+
 USHCN 五变量全部预测、仅历史输入（六基线 + TemporalTripleMPGNN）：
 `bash scripts/run_ushcn_all_targets.sh --device cuda:2`。
 独立协议和结果目录，三seed共21次顺序训练，详见 [说明](docs/USHCN_ALL_TARGETS_zh.md)。

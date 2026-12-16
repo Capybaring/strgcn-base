@@ -15,7 +15,13 @@
 ## 七个模型
 
 DAG / CrossLinear / XLinears 继续使用原生 core，输入和目标维数由配置自动确定。
-规则输入仍为原线性网格，保留共享预计算缓存；新目标集合会形成不同缓存指纹。
+规则输入使用线性网格，默认24个月历史划为48点，间隔0.5个月：
+历史位置为0、0.5、…、23.5个月；未来预测网格为24、24.5、25个月，共3点。
+每月2个网格位置不代表2个真实观测。损失和评估仍对齐到未来原始观测时刻。
+保留共享预计算缓存；48点与旧96点缓存自动隔离，无需删除旧缓存。
+三个不规则基线和 TemporalTripleMPGNN 的原始历史观测不做此网格化。
+`--seq-len 96` 可复现旧网格设置，`--small-model` 的诊断网格仍为8点。
+48点实验使用独立的新训练结果，不加载96点模型 checkpoint。
 DAG 无 X 时继续使用既有零占位通道，不包含任何未来观测信息。
 
 t-PatchGNN / Hi-Patch / mTAND 使用原历史编码器与预测头，`fusion_mode=none`，
@@ -28,7 +34,17 @@ X→Y 空来源时仍保留原来的残差投影，不新增结构、不改成�
 协议记录 active_mpgnn_message_branches、inactive_message_branches 和 fusion_fallback。
 该实验不能验证含外生输入时的三路角色分工收益。
 
-## 运行
+## 只运行三个规则模型（默认48点历史网格）
+
+```bash
+TPATCH_DATA_ROOT=/home/ybhuo/hq/STRGCN/data/tpatch-data \
+bash scripts/run_ushcn_all_targets_regular.sh --device cuda:2
+```
+
+只运行 DAG / CrossLinear / XLinears，三个 seed 共9次顺序训练；
+五变量全部预测、无未来输入、batch=192。此入口强制选择三个规则模型。
+
+## 运行全部七个模型
 
 ```bash
 TPATCH_DATA_ROOT=/home/ybhuo/hq/STRGCN/data/tpatch-data \
