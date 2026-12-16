@@ -2,6 +2,10 @@
 
 ## 新实验入口
 
+MIMIC 12小时历史→36小时预测，原始三路均值 MPGNN 的外生变量对比：
+`bash scripts/run_mimic_12h36h_exogenous.sh --device cuda:2`。
+固定 FullExo／NoExo 两组、三个 seed，共6次顺序训练，详见 [说明](docs/MIMIC_12H36H_EXOGENOUS_zh.md)。
+
 USHCN 全五变量、只跑三个规则模型（默认48点历史网格）：
 `bash scripts/run_ushcn_all_targets_regular.sh --device cuda:2`，三seed共9次训练。
 

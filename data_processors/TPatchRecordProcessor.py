@@ -4,6 +4,7 @@ No download, raw-file rewriting, cache, global concatenation, or interpolation.
 Times retain native units (hours / milliseconds / months).
 """
 import json
+import math
 from pathlib import Path
 
 import numpy as np
@@ -22,13 +23,23 @@ TASKS = {
 class TPatchRecordProcessor:
     def __init__(self, global_args, dataset, data_root='data/tpatch-data',
                  roles_path=None, split_seed=42, max_records=None,
-                 max_samples_per_split=None, all_variables_as_targets=False, **kwargs):
+                 max_samples_per_split=None, all_variables_as_targets=False,
+                 history_hours=None, forecast_hours=None, **kwargs):
         if dataset not in TASKS:
             raise ValueError(f'dataset must be one of {list(TASKS)}')
         if not isinstance(all_variables_as_targets, bool):
             raise ValueError('all_variables_as_targets must be a boolean')
         if all_variables_as_targets and dataset != 'ushcn':
             raise ValueError('all_variables_as_targets is currently an isolated USHCN experiment')
+        if history_hours is not None or forecast_hours is not None:
+            if dataset != 'mimic':
+                raise ValueError('Hour-window overrides are currently supported for MIMIC only')
+            for value in (history_hours, forecast_hours):
+                if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+                    raise ValueError('Provide both history_hours and forecast_hours as finite positive numbers')
+            if not math.isclose(history_hours + forecast_hours, 48., rel_tol=0., abs_tol=1e-8):
+                raise ValueError('MIMIC history_hours + forecast_hours must equal the available 48 hours')
+        self.history_hours, self.forecast_hours = history_hours, forecast_hours
         self.all_variables_as_targets = all_variables_as_targets
         self.global_args, self.dataset = global_args, dataset
         self.root = Path(global_args.get('tpatch_data_root', data_root))
@@ -120,6 +131,8 @@ class TPatchRecordProcessor:
 
     def process(self):
         dim, history, forecast, unit = TASKS[self.dataset]
+        if self.history_hours is not None:
+            history, forecast = float(self.history_hours), float(self.forecast_hours)
         roles = json.loads(self.roles_path.read_text())
         variables = roles['variables']
         if roles.get('index_base') != 0 or [v['index'] for v in variables] != list(range(dim)):
