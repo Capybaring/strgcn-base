@@ -58,6 +58,10 @@ def run_main(a, model, dataset, seed, run):
     dp=config['data_config']['dataset_params']
     dp['known_future_exogenous_var_ids']='all' if a.mode=='FullExo' else []
     dp['use_exogenous']=a.mode!='NoExo'
+    if model == 'TemporalTripleMPGNN' and getattr(a,'aggregation',None) is not None:
+        params = config['model_config']['model_params']
+        params.update(within_aggregation=a.aggregation, fusion_aggregation=a.aggregation,
+                      checkpoint_aggregation=True, include_future_x=a.mode=='FullExo')
     tc=config['train_config']; tc.update(random_seed=seed,device=a.device,load_checkpoint=False)
     if a.epochs is not None: tc['trainer_params']['max_epoch_num']=a.epochs
     if a.max_samples_per_split:
@@ -106,6 +110,8 @@ def main():
     p.add_argument('--datasets',nargs='+',choices=DATASETS,default=list(DATASETS))
     p.add_argument('--seeds',nargs='+',type=int,default=list(SEEDS))
     p.add_argument('--models',nargs='+',default=list(REGULAR+IRREGULAR),help='Six baseline model names or existing config model names')
+    p.add_argument('--aggregation',choices=['mean','attention','hierarchical_mean'],
+                   help='Explicit three-route TemporalTripleMPGNN aggregation; omit for legacy defaults')
     p.add_argument('--device',default='cpu'); p.add_argument('--jobs',type=int,default=1)
     p.add_argument('--mode',choices=['FullExo','HistExo','NoExo'],default='FullExo')
     p.add_argument('--epochs',type=int); p.add_argument('--max-samples-per-split',type=int)
@@ -117,10 +123,12 @@ def main():
         p.error('Limits must be positive')
     if a.mode!='FullExo' and any(m in IRREGULAR for m in a.models):
         p.error('Matched irregular dag_mlp_linear baselines require FullExo')
+    if a.aggregation is not None and 'TemporalTripleMPGNN' not in a.models:
+        p.error('--aggregation requires TemporalTripleMPGNN in --models')
     out=(a.output or ROOT/'results'/'four_dataset_protocol'/f'{datetime.now():%Y%m%d_%H%M%S}_{os.getpid()}').resolve()
     out.mkdir(parents=True,exist_ok=False)
     (out/'manifest.json').write_text(json.dumps(dict(seeds=a.seeds,datasets=a.datasets,models=a.models,
-        grid=GRID,mode=a.mode,jobs=a.jobs,planned=a.plan_only),indent=2)+'\n')
+        grid=GRID,mode=a.mode,aggregation=a.aggregation,jobs=a.jobs,planned=a.plan_only),indent=2)+'\n')
     def one_seed(seed):
         rows=[]
         for d in a.datasets:
