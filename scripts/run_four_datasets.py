@@ -18,7 +18,7 @@ DATASETS = ('physionet', 'mimic', 'dist', 'ghl')
 SEEDS = (2024, 2025, 2026, 2027, 2028)
 REGULAR = ('DAG', 'CrossLinear', 'XLinears')
 IRREGULAR = ('TPatchQueryFusion', 'HiPatchQueryFusion', 'MTANQueryFusion')
-GRID = {'physionet': 24, 'mimic': 12, 'dist': 120, 'ghl': 600}
+GRID = {'physionet': 24, 'mimic': 12, 'dist': 30, 'ghl': 300}
 
 
 def source_config(model, dataset):
@@ -41,7 +41,9 @@ def run_main(a, model, dataset, seed, run):
         config['train_config']['batch_size'] = ref['train_config']['batch_size']
         # Preserve the fraction-of-history time scale of the TTCN/rolling encoder.
         params = config['model_config']['model_params']
-        hfrac = (7200/9000) if dataset=='dist' else (600/720)
+        durations = ref['data_config']['data_processor_params']
+        history, forecast = durations['history_len'], durations['forecast_len']
+        hfrac = history / (history + forecast)
         for key in ('ttcn_window_size', 'rolling_window_size'):
             if key in params:
                 params[key] = params[key] * hfrac / .5

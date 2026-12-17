@@ -14,8 +14,8 @@ data_config:
     pin_memory: false
     drop_last: false
   data_processor_params:
-    history_len: 7200
-    forecast_len: 1800
+    history_len: 1800
+    forecast_len: 600
     target_names:
     - FIC05.PV
     - FIC09.PV

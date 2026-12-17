@@ -41,12 +41,12 @@ def test_mimic_complete_roles_and_default_window(tmp_path):
     assert float(b['batch_backbone_regular_position'][b['batch_pred_mask'].bool()].max())==pytest.approx(36.)
 
 
-@pytest.mark.parametrize('dataset,history,future',[('physionet',24,25),('mimic',12,37),('dist',120,31),('ghl',600,121)])
+@pytest.mark.parametrize('dataset,history,future',[('physionet',24,25),('mimic',12,37),('dist',30,11),('ghl',300,101)])
 def test_protocol_grid(dataset,history,future):
     suffix=f'processed/{dataset.upper()}' if dataset in ('dist','ghl') else f'tpatch/{dataset}'
     config=yaml.safe_load((ROOT/'config/TPatchQueryFusion'/f'{suffix}.yaml').read_text())
     assert default_seq_len(config)==history==GRID[dataset]
-    h,f={'physionet':(24,24),'mimic':(12,36),'dist':(7200,1800),'ghl':(600,120)}[dataset]
+    h,f={'physionet':(24,24),'mimic':(12,36),'dist':(1800,600),'ghl':(300,100)}[dataset]
     packet=dict(names=['Y','X'],target_ids=[0],exogenous_ids=[1], history_seconds=h,duration_seconds=h+f,windows=[(0,1,2,0.)], time=np.array([0.,h]), values=np.ones((2,2)),mask=np.ones((2,2),dtype=bool))
     g={};ds=RegularGridDataset(packet,type='train',global_args=g,seq_len=history)
     assert ds.pred_len==future
@@ -75,3 +75,17 @@ def test_five_seed_summary_preserves_missing_and_sample_std(tmp_path):
     assert summary['completed_seeds'] == [2024, 2025] and not summary['complete']
     assert summary['mse_mean'] == 2 and summary['mse_std'] == pytest.approx(2**.5)
     assert rows[-1]['status'] == 'failed'
+
+
+@pytest.mark.parametrize('name,history,forecast,patch', [('DIST',1800,600,60), ('GHL',300,100,5)])
+def test_all_industrial_model_configs_share_window_protocol(name,history,forecast,patch):
+    paths=list((ROOT/'config').glob(f'*/processed/{name}.yaml'))
+    assert paths
+    for p in paths:
+        config=yaml.safe_load(p.read_text())
+        d=config['data_config']; params=d['data_processor_params']
+        assert (params['history_len'],params['forecast_len']) == (history,forecast), p
+        if 'patch_size' in d['dataset_params']:
+            assert d['dataset_params']['patch_size'] == patch, p
+        assert params.get('zero_as_missing',False) is False
+        assert config['train_config']['batch_size'] == 1, p

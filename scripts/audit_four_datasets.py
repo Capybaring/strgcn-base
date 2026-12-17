@@ -7,14 +7,12 @@ from pathlib import Path
 import sys
 
 import numpy as np
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from data_processors import TPatchRecordProcessor, ExEnProcessedProcessor
-from scripts.prepare_ghl import TARGETS as GHL_TARGETS
-
-DIST_TARGETS = ['FIC05.PV', 'FIC09.PV', 'FIC11.PV', 'LIC02.PV', 'LIC03.PV',
-                'LIC04.PV', 'LIC05.PV', 'LIC06.PV', 'LIC12.PV']
+from scripts.run_four_datasets import DATASETS, source_config
 
 
 def audit(packet_dict):
@@ -62,22 +60,22 @@ def audit(packet_dict):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--data-root', type=Path, required=True)
+    parser.add_argument('--data-root', type=Path, default=ROOT/'data/tpatch-data')
+    parser.add_argument('--datasets', nargs='+', choices=DATASETS, default=list(DATASETS))
     parser.add_argument('--dist-data', type=Path, default=ROOT/'data/processed/DIST.npz')
     parser.add_argument('--ghl-data', type=Path, default=ROOT/'data/processed/GHL.npz')
     parser.add_argument('--output', type=Path, required=True)
     a = parser.parse_args()
     if a.output.exists(): raise FileExistsError(a.output)
     result = dict(definition='original valid masked observations per forecasting window and per variable, including observed zero; no interpolation, static copies not counted as original observations',datasets={})
-    for name in ('physionet','mimic','dist','ghl'):
+    for name in a.datasets:
         g={}
         if name in ('physionet','mimic'):
             proc=TPatchRecordProcessor(g,name,data_root=a.data_root,split_seed=42)
         else:
             g['exen_data_path']=str(a.dist_data if name=='dist' else a.ghl_data)
-            proc=ExEnProcessedProcessor(g,history_len=7200 if name=='dist' else 600,
-                       forecast_len=1800 if name=='dist' else 120,
-                       target_names=DIST_TARGETS if name=='dist' else GHL_TARGETS)
+            params=yaml.safe_load(source_config('TPatchQueryFusion',name).read_text())['data_config']['data_processor_params']
+            proc=ExEnProcessedProcessor(g,**params)
         data=proc.process(); item=audit(data); result['datasets'][name]=item
         print(name, 'windows',item['windows'],'all',item['all'],'Y',item['endogenous'],'X',item['exogenous'], 'zeros',item['observed_zero_count_by_window_part'], flush=True)
         del data,proc;gc.collect()

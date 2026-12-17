@@ -14,8 +14,8 @@ data_config:
     pin_memory: false
     drop_last: false
   data_processor_params:
-    history_len: 600
-    forecast_len: 120
+    history_len: 300
+    forecast_len: 100
     target_names:
     - RT_level
     - RT_temperature.T
@@ -35,8 +35,8 @@ model_config:
     hid_dim: 32
     node_dim: 16
     n_layer: 4
-    # 75 seconds / 720 seconds; 8 historical rolling windows.
-    rolling_window_size: 0.10416666666666667
+    # 37.5 seconds / 400 seconds; 8 historical rolling windows.
+    rolling_window_size: 0.09375
     dropout: 0.3
     use_norm: true
     time_embedding_type: rbf

@@ -171,8 +171,8 @@ def test_initial_widths_match_dataset_time_units():
              ('tpatch/physionet', 48, 24, 24, 3, 16),
              ('tpatch/activity', 4, 3, 1, .375, 11),
              ('tpatch/ushcn', 48, 24, 1, 3, 9),
-             ('processed/DIST', 9000, 7200, 1800, 900, 10),
-             ('processed/GHL', 720, 600, 120, 75, 10)]
+             ('processed/DIST', 2400, 1800, 600, 225, 11),
+             ('processed/GHL', 400, 300, 100, 37.5, 11)]
     for name, scale, history, forecast, width, expected in cases:
         c = yaml.safe_load((ROOT / f'config/ExEnGraphTransformer/{name}.yaml').read_text())
         normalized = c['model_config']['model_params']['rolling_window_size']

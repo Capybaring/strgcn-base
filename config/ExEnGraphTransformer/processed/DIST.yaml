@@ -14,8 +14,8 @@ data_config:
     pin_memory: false
     drop_last: false
   data_processor_params:
-    history_len: 7200
-    forecast_len: 1800
+    history_len: 1800
+    forecast_len: 600
     target_names:
     - FIC05.PV
     - FIC09.PV
@@ -38,8 +38,8 @@ model_config:
     hid_dim: 32
     node_dim: 16
     n_layer: 4
-    # 900 seconds / 9000 seconds; history is divided into 8 windows; shared stages execute once per chronological window.
-    rolling_window_size: 0.1
+    # 225 seconds / 2400 seconds; 8 historical rolling windows.
+    rolling_window_size: 0.09375
     dropout: 0.3
     use_norm: true
     time_embedding_type: rbf

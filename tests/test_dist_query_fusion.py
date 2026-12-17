@@ -87,7 +87,7 @@ def test_dist_methods_backward_and_label_isolation(tmp_path, backbone, method):
         assert not torch.isin(b["batch_var_idx"][b["batch_pred_mask"].bool()],
                               torch.tensor(ds.packet["exogenous_ids"])).any()
     assert "batch_train_mask" not in b
-    assert ds.npatch == 120
+    assert ds.npatch == 30
     assert b["batch_timestamp"].max() <= 1
     pred.square().mean().backward()
     assert all(
@@ -145,7 +145,7 @@ def test_dist_cli_all_methods_and_equal_metric_targets(tmp_path):
                 p["normalization"]
                 == "MinMax_on_training_windows_only_no_validation_or_test"
             )
-            assert p["history_seconds"] == 7200 and p["forecast_seconds"] == 1800
+            assert p["history_seconds"] == 1800 and p["forecast_seconds"] == 600
             mask = np.load(result / "test_y_mask.npy").astype(bool)
             ids = np.load(result / "test_var_idx.npy")[mask]
             truth = np.load(result / "test_y_true.npy")[mask]
