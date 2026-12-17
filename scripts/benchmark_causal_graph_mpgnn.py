@@ -10,7 +10,7 @@ import torch
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
-from models import CausalGraphMPGNN, DecayMPGNN, JointGraphTransformer, TripleMPGNN, TTCNMPGNN, TemporalAttentionMPGNN
+from models import CausalGraphMPGNN, DecayMPGNN, JointGraphTransformer, TripleMPGNN, TTCNMPGNN, TemporalAttentionMPGNN, TemporalTripleMPGNN
 
 
 def main():
@@ -19,7 +19,7 @@ def main():
     p.add_argument('--batch-size',type=int,default=1)
     p.add_argument('--history-points',type=int,default=24)
     p.add_argument('--repeats',type=int,default=3)
-    p.add_argument('--variants',nargs='+',choices=['graph_only_no_r','decay_mpgnn_v2','causal_graph_mpgnn','no_lag','dcf_lag','triple_mpgnn','triple_attention_aggregation','ttcn_mpgnn','temporal_attention_mpgnn'],
+    p.add_argument('--variants',nargs='+',choices=['graph_only_no_r','decay_mpgnn_v2','causal_graph_mpgnn','no_lag','dcf_lag','triple_mpgnn','triple_attention_aggregation','ttcn_mpgnn','temporal_attention_mpgnn','temporal_triple_mean','temporal_triple_attention_fusion','temporal_triple_all_attention'],
         default=['graph_only_no_r','decay_mpgnn_v2','causal_graph_mpgnn'])
     p.add_argument('--output',type=Path)
     args=p.parse_args()
@@ -46,7 +46,10 @@ def main():
         ('triple_mpgnn',TripleMPGNN,dict(use_dcf_lag=False)),
         ('triple_attention_aggregation',TripleMPGNN,dict(use_dcf_lag=False,fusion_aggregation='attention')),
         ('ttcn_mpgnn',TTCNMPGNN,dict(ttcn_window_size=300/4000)),
-        ('temporal_attention_mpgnn',TemporalAttentionMPGNN,dict(use_dcf_lag=False))]
+        ('temporal_attention_mpgnn',TemporalAttentionMPGNN,dict(use_dcf_lag=False)),
+        ('temporal_triple_mean',TemporalTripleMPGNN,dict(fusion_aggregation='mean')),
+        ('temporal_triple_attention_fusion',TemporalTripleMPGNN,dict(fusion_aggregation='attention')),
+        ('temporal_triple_all_attention',TemporalTripleMPGNN,dict(within_aggregation='attention',fusion_aggregation='attention'))]
     variants=[v for v in variants if v[0] in args.variants]
     result=dict(torch=torch.__version__,device=str(device),gpu=torch.cuda.get_device_name(device) if device.type=='cuda' else None,
         synthetic=True,batch_size=args.batch_size,history_points=n,observed_nodes_per_sample=int((roles!=3).sum()),

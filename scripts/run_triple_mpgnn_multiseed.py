@@ -76,6 +76,8 @@ def main(model_name='TripleMPGNN'):
                    help='Concurrent seed processes on the selected device; 1 runs sequentially')
     p.add_argument('--epochs', type=int, default=50)
     p.add_argument('--profile-steps', type=int, default=0)
+    p.add_argument('--fusion-aggregation', choices=['mean','attention'], default='mean',
+                   help='TemporalTripleMPGNN only: replace X-to-Y mean by attention')
     p.add_argument('--checkpoint', action='store_true')
     p.add_argument('--time-decay', action='store_true',
                    help='CausalGraphMPGNN only: additive per-head time-decay bias in feature attention')
@@ -83,6 +85,10 @@ def main(model_name='TripleMPGNN'):
     p.add_argument('--small-model', action='store_true')
     p.add_argument('--max-samples-per-split', type=int)
     args = p.parse_args()
+    if args.fusion_aggregation == 'attention':
+        if not temporal_triple:
+            p.error('Multi-seed attention fusion requires TemporalTripleMPGNN')
+        tag = 'temporal_attention_triple_mpgnn_attention_fusion'
     if args.time_decay:
         if model_name != 'CausalGraphMPGNN':
             p.error('TripleMPGNN has no feature attention; time decay requires CausalGraphMPGNN')
@@ -94,7 +100,7 @@ def main(model_name='TripleMPGNN'):
     output = (args.output or ROOT/'results'/f'{tag}_seeds_2025_2026_2027_{args.input_mode}'/
               f'{datetime.now():%Y%m%d_%H%M%S}_{os.getpid()}').resolve()
     output.mkdir(parents=True, exist_ok=False)
-    manifest = dict(model=model_name, mpgnn_operator_count=3 if (triple or temporal_triple) else 1, fusion_aggregation='mean',
+    manifest = dict(model=model_name, mpgnn_operator_count=3 if (triple or temporal_triple) else 1, fusion_aggregation=args.fusion_aggregation,
         feature_aggregation='mean' if triple else 'ttcn' if ttcn else 'variable_temporal_attention' if temporal else 'attention', feature_stream_count=2,
         feature_parameter_sharing=not (triple or ttcn or temporal),
         within_role_mpgnn=temporal_triple, role_aware_mpgnn=not temporal_joint, query_attention_blocks=2,
@@ -117,8 +123,8 @@ def main(model_name='TripleMPGNN'):
             '--device', args.device, '--input-mode', args.input_mode, '--seed', str(seed),
             '--layers', '1', '--no-dcf-lag',
             '--epochs', str(args.epochs), '--profile-steps', str(args.profile_steps)]
-        if triple:
-            command.extend(['--fusion-aggregation', 'mean'])
+        if triple or temporal_triple:
+            command.extend(['--fusion-aggregation', args.fusion_aggregation])
         for flag in ('checkpoint', 'plan_only', 'small_model', 'time_decay'):
             if getattr(args, flag): command.append('--'+flag.replace('_','-'))
         if args.max_samples_per_split:

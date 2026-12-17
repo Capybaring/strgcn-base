@@ -2,6 +2,10 @@
 
 ## 新实验入口
 
+MIMIC 12小时历史→36小时预测，只跑自己的三路 attention MPGNN：
+`bash scripts/run_mimic_12h36h_three_attention.sh --device cuda:2`。
+X-X、Y-Y、历史X→历史Y均为 attention 聚合，FullExo、三个 seed，共3次顺序训练，详见 [说明](docs/MIMIC_THREE_ATTENTION_MPGNN_zh.md)。
+
 MIMIC 12小时历史→36小时预测，六个基线：
 `bash scripts/run_mimic_12h36h_six_baselines.sh --device cuda:2`。
 默认 FullExo、三个 seed，共18次顺序训练；加 `--compare-exogenous` 同时跑 NoExo，详见 [说明](docs/MIMIC_12H36H_SIX_BASELINES_zh.md)。
@@ -24,6 +28,10 @@ USHCN 五变量全部预测、仅历史输入（六基线 + TemporalTripleMPGNN�
 新增 temporal attention 后接 X-X/Y-Y/X-Y 三路均值 MPGNN：
 `bash scripts/run_temporal_triple_mpgnn_multiseed.sh records --device cuda:2`。
 三个seed、四数据集、JOBS=1、USHCN batch=192，详见 [说明](docs/TEMPORAL_TRIPLE_MPGNN_zh.md)。
+
+仅将 TemporalTripleMPGNN 的历史 X→历史 Y 改成 attention 聚合：
+`FUSION_AGGREGATION=attention bash scripts/run_temporal_triple_mpgnn_multiseed.sh records --device cuda:2`。
+X-X、Y-Y 继续均值聚合，消息/更新 MLP、残差和预测端保持原样；默认仍是均值版本。
 
 变量内 temporal attention（数值投影＋时间编码），后拼接变量嵌入进入均值 MPGNN：
 `bash scripts/run_temporal_attention_mpgnn_multiseed.sh records --device cuda:2`。

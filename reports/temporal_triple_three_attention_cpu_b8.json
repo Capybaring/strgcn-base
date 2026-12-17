@@ -1,0 +1,44 @@
+{
+  "torch": "2.15.0",
+  "device": "cpu",
+  "gpu": null,
+  "synthetic": true,
+  "batch_size": 8,
+  "history_points": 128,
+  "observed_nodes_per_sample": 1788,
+  "query_nodes_per_sample": 252,
+  "scope": "model forward + masked MSE + backward; excludes data/optimizer/validation; different architectures/weights, not numerical parity",
+  "timings": {
+    "temporal_triple_mean": {
+      "median_ms": 255.10587499593385,
+      "trials_ms": [
+        280.6091659949743,
+        255.10587499593385,
+        243.37779200141085,
+        244.9018330007675,
+        257.77216700225836
+      ],
+      "parameter_count": 78913,
+      "settings": {
+        "fusion_aggregation": "mean"
+      },
+      "peak_cuda_allocated_bytes": null
+    },
+    "temporal_triple_all_attention": {
+      "median_ms": 475.4955840035109,
+      "trials_ms": [
+        439.66962499689544,
+        512.8283329977421,
+        475.4955840035109,
+        457.49033400352346,
+        524.0830420007114
+      ],
+      "parameter_count": 91201,
+      "settings": {
+        "within_aggregation": "attention",
+        "fusion_aggregation": "attention"
+      },
+      "peak_cuda_allocated_bytes": null
+    }
+  }
+}

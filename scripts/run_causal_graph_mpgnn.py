@@ -34,7 +34,7 @@ def main(model_name='CausalGraphMPGNN'):
     parser.add_argument('--lag-bandwidth-bins', type=float, default=1.)
     parser.add_argument('--epochs', type=int, default=50)
     parser.add_argument('--fusion-aggregation', choices=['mean', 'attention'], default='mean',
-                        help='TripleMPGNN fusion only: retain message/update MLPs and learn neighbor weights')
+                        help='TripleMPGNN/TemporalTripleMPGNN X-to-Y fusion only; X-X/Y-Y remain mean')
     parser.add_argument('--batch-size', type=int)
     parser.add_argument('--seed', type=int, default=3407)
     parser.add_argument('--layers', type=int, default=1)
@@ -50,8 +50,8 @@ def main(model_name='CausalGraphMPGNN'):
     args = parser.parse_args()
     if model_name in ('TTCNMPGNN','TemporalAttentionMPGNN','TemporalTripleMPGNN','TemporalJointMPGNN') and (args.dcf_lag or args.time_decay):
         parser.error('TTCN/temporal attention experiments require DCF and time decay off')
-    if args.fusion_aggregation == 'attention' and (model_name != 'TripleMPGNN' or args.dcf_lag):
-        parser.error('Attention aggregation requires TripleMPGNN with DCF disabled')
+    if args.fusion_aggregation == 'attention' and (model_name not in ('TripleMPGNN', 'TemporalTripleMPGNN') or args.dcf_lag):
+        parser.error('Attention aggregation requires TripleMPGNN or TemporalTripleMPGNN with DCF disabled')
     if model_name in ('TripleMPGNN','TTCNMPGNN') and args.time_decay:
         parser.error('TripleMPGNN has no time-decay operator')
     if args.dcf_bins < 2 or args.dcf_min_pairs < 1 or args.dcf_min_observations < 2:
@@ -104,6 +104,12 @@ def main(model_name='CausalGraphMPGNN'):
             execution_version='per_variable_causal_sdpa_then_parallel_role_prefix_means_then_directed_fusion',
             mpgnn_operator_count=3,
             causal_protocol='per-variable causal attention; parallel causal X-X/Y-Y MPGNN; historical X->Y; unchanged queries')
+    if model_name == 'TemporalTripleMPGNN':
+        manifest['fusion_aggregation'] = args.fusion_aggregation
+        if args.fusion_aggregation == 'attention':
+            manifest.update(architecture_version='temporal_triple_mpgnn_attention_fusion_v1',
+                execution_version='unchanged_temporal_and_within_role_means_chunked_sdpa_fusion',
+                causal_protocol='unchanged per-variable attention and X-X/Y-Y means; historical X->Y attention-weighted MLP messages; unchanged queries')
     if model_name == 'TemporalJointMPGNN':
         manifest.update(architecture_version='temporal_attention_joint_mean_mpgnn_v1',
             execution_version='per_variable_causal_sdpa_then_joint_role_agnostic_prefix_mean',
@@ -137,8 +143,10 @@ def main(model_name='CausalGraphMPGNN'):
                           dcf_min_pairs=args.dcf_min_pairs, dcf_min_observations=args.dcf_min_observations,
                           lag_strength=args.lag_strength, lag_bandwidth_bins=args.lag_bandwidth_bins)
             params['checkpoint_messages'] = args.checkpoint and not args.no_checkpoint
-            if model_name == 'TripleMPGNN':
+            if model_name in ('TripleMPGNN', 'TemporalTripleMPGNN'):
                 params['fusion_aggregation'] = args.fusion_aggregation
+            if model_name == 'TemporalTripleMPGNN' and args.fusion_aggregation == 'attention':
+                params['checkpoint_aggregation'] = not args.no_checkpoint
             if args.small_model:
                 params.update(hid_dim=8, num_heads=2, dropout=0.)
             train = config['train_config']
