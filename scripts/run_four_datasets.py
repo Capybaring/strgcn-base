@@ -63,6 +63,8 @@ def run_main(a, model, dataset, seed, run):
         params.update(within_aggregation=a.aggregation, fusion_aggregation=a.aggregation,
                       checkpoint_aggregation=True, include_future_x=a.mode=='FullExo')
     tc=config['train_config']; tc.update(random_seed=seed,device=a.device,load_checkpoint=False)
+    if dataset in ('dist','ghl'):
+        tc['batch_size'] = getattr(a,'industrial_batch_size',8)
     if a.epochs is not None: tc['trainer_params']['max_epoch_num']=a.epochs
     if a.max_samples_per_split:
         config['data_config']['data_processor_params']['max_windows_per_split' if dataset in ('dist','ghl') else 'max_samples_per_split']=a.max_samples_per_split
@@ -112,6 +114,8 @@ def main():
     p.add_argument('--models',nargs='+',default=list(REGULAR+IRREGULAR),help='Six baseline model names or existing config model names')
     p.add_argument('--aggregation',choices=['mean','attention','hierarchical_mean'],
                    help='Explicit three-route TemporalTripleMPGNN aggregation; omit for legacy defaults')
+    p.add_argument('--industrial-batch-size',type=int,default=8,
+                   help='Batch size for DIST and GHL only; record datasets retain their source batch sizes')
     p.add_argument('--device',default='cpu'); p.add_argument('--jobs',type=int,default=1)
     p.add_argument('--mode',choices=['FullExo','HistExo','NoExo'],default='FullExo')
     p.add_argument('--epochs',type=int); p.add_argument('--max-samples-per-split',type=int)
@@ -119,7 +123,7 @@ def main():
     a=p.parse_args()
     if a.jobs<1 or len(set(a.seeds))!=len(a.seeds) or len(set(a.datasets))!=len(a.datasets) or len(set(a.models))!=len(a.models):
         p.error('Positive jobs and unique seeds/datasets/models required')
-    if any(v is not None and v<1 for v in (a.epochs,a.max_samples_per_split)):
+    if any(v is not None and v<1 for v in (a.epochs,a.max_samples_per_split,a.industrial_batch_size)):
         p.error('Limits must be positive')
     if a.mode!='FullExo' and any(m in IRREGULAR for m in a.models):
         p.error('Matched irregular dag_mlp_linear baselines require FullExo')
@@ -128,7 +132,7 @@ def main():
     out=(a.output or ROOT/'results'/'four_dataset_protocol'/f'{datetime.now():%Y%m%d_%H%M%S}_{os.getpid()}').resolve()
     out.mkdir(parents=True,exist_ok=False)
     (out/'manifest.json').write_text(json.dumps(dict(seeds=a.seeds,datasets=a.datasets,models=a.models,
-        grid=GRID,mode=a.mode,aggregation=a.aggregation,jobs=a.jobs,planned=a.plan_only),indent=2)+'\n')
+        grid=GRID,mode=a.mode,aggregation=a.aggregation,industrial_batch_size=a.industrial_batch_size,jobs=a.jobs,planned=a.plan_only),indent=2)+'\n')
     def one_seed(seed):
         rows=[]
         for d in a.datasets:
@@ -147,6 +151,7 @@ def main():
                     raise ValueError('Use FullExo for matched dag_mlp_linear irregular baselines; NoExo requires separate matched ablation design')
                 else:
                     rows.append(run_main(a,model,d,seed,dest));continue
+                if d in ('dist','ghl'):cmd+=['--batch-size',str(a.industrial_batch_size)]
                 if a.epochs is not None:cmd+=['--epochs',str(a.epochs)]
                 if a.max_samples_per_split:cmd+=['--max-samples-per-split',str(a.max_samples_per_split)]
                 if a.plan_only:cmd+=['--plan-only']

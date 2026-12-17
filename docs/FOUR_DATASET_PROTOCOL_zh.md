@@ -4,10 +4,10 @@
 | --- | ---: | ---: | --- | --- | --- | ---: | ---: | ---: | ---: |
 | PhysioNet | 35 | 6 | 24 h | 24 h | 1 h | 24 | 25 | 32 |
 | MIMIC | 53 | 43 | 12 h | 36 h | 1 h | 12 | 37 | 32 |
-| DIST | 9 | 9 | 1800 s | 600 s | 60 s | 30 | 11 | 1 |
-| GHL | 6 | 5 | 300 s | 100 s | 1 s | 300 | 101 | 1 |
+| DIST | 9 | 9 | 1800 s | 600 s | 60 s | 30 | 11 | 8 |
+| GHL | 6 | 5 | 300 s | 100 s | 1 s | 300 | 101 | 8 |
 
-四数据集新入口的默认训练 seed 是 2024、2025、2026、2027、2028。医疗数据按原记录划分、split_seed=42；工业数据按非重叠物理时间窗口划分。规则预测网格含额外终点，以线性对齐全预测区间；监督标签仍是原始未来 Y。仅规则模型做历史线性插值、端点保持、无观测通道填零；不规则骨干的历史数据不插值，既有 dag_mlp_linear 融合保留其 X 查询对齐方式。保留原 batch、优化器、轮数、早停。MIMIC 新默认窗口将原8/12小时 patch 调整为4/6小时，以维持相同历史 patch 数；GraphTransformer 历史滚动时间片 1.5h。工业数据保留物理 patch 跨度（DIST 60 s、GHL 5 s），历史 patch 数变为30、60；GraphTransformer 保留历史长度八分之一的滚动规则，分别为225 s、37.5 s。
+四数据集新入口的默认训练 seed 是 2024、2025、2026、2027、2028。医疗数据按原记录划分、split_seed=42；工业数据按非重叠物理时间窗口划分。规则预测网格含额外终点，以线性对齐全预测区间；监督标签仍是原始未来 Y。仅规则模型做历史线性插值、端点保持、无观测通道填零；不规则骨干的历史数据不插值，既有 dag_mlp_linear 融合保留其 X 查询对齐方式。保留优化器、轮数、早停；统一四数据集入口对 DIST/GHL 默认使用 batch_size=8，医疗数据保留32。原独立模型配置不变。MIMIC 新默认窗口将原8/12小时 patch 调整为4/6小时，以维持相同历史 patch 数；GraphTransformer 历史滚动时间片 1.5h。工业数据保留物理 patch 跨度（DIST 60 s、GHL 5 s），历史 patch 数变为30、60；GraphTransformer 保留历史长度八分之一的滚动规则，分别为225 s、37.5 s。
 
 ## GHL 主版本
 
@@ -30,7 +30,7 @@ python scripts/run_four_datasets.py --data-root /path/to/tpatch-data --device cu
 # 移除 --plan-only 后训练；--datasets 可选 physionet mimic dist ghl；--models 可选模型，--seeds 显式覆盖默认。
 ```
 
-默认六个 baseline、四个数据集、五个 seed，共 120 次训练。计划模式只生成配置不加载数据。正式运行结束后输出逐 seed 的 runs.json 以及 summary_mean_std.csv/json（样本标准差，ddof=1；缺失运行显式标记）。不同 seed 可用 `--jobs 3` 并行，显存不足时用1；工业数据 batch=1 不保证所有GPU能容纳。原先针对单独实验的脚本仍可使用，但与新协议结果不能混为同一个统计。旧窗口（DIST 7200→1800 s、GHL 600→120 s）的历史全量实际观测统计：`reports/four_dataset_observation_audit_20261217.json` 和 `reports/four_dataset_variable_stats_20261217.csv`；统计真实 mask 有效观测，包括零，不含插值点或静态条件的合成副本。
+默认六个 baseline、四个数据集、五个 seed，共 120 次训练。计划模式只生成配置不加载数据。正式运行结束后输出逐 seed 的 runs.json 以及 summary_mean_std.csv/json（样本标准差，ddof=1；缺失运行显式标记）。不同 seed 可用 `--jobs 3` 并行，显存不足时用1；工业数据默认 batch=8 是试验设置，尚未在真实GPU上验证显存；若 OOM 可显式降低，例如 `--industrial-batch-size 4` 或 `--industrial-batch-size 1`。原先针对单独实验的脚本仍可使用，但与新协议结果不能混为同一个统计。旧窗口（DIST 7200→1800 s、GHL 600→120 s）的历史全量实际观测统计：`reports/four_dataset_observation_audit_20261217.json` 和 `reports/four_dataset_variable_stats_20261217.csv`；统计真实 mask 有效观测，包括零，不含插值点或静态条件的合成副本。
 
 新窗口按原始 NPZ 重新切分，旧统计不得作为当前工业数据的实际样本数量或窗口观测点数。可在持有数据的机器上重新统计：
 
