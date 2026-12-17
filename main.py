@@ -442,7 +442,9 @@ def main(args):
                                  "Y_history_and_X_history"),
                 known_future_exogenous_var_ids=sorted(train_dataset.known_future_exogenous_var_ids),
                 missingness=('original_mask & finite(raw_value); observed zeros retained; invalid PhysioNet negatives masked'
-                             if is_record else 'original_mask & finite(raw_value) & (raw_value != 0)'),
+                             if is_record else ('original_mask & finite(raw_value) & (raw_value != 0); legacy opt-in'
+                             if global_args.get('exen_zero_as_missing', False) else
+                             'original_mask & finite(raw_value); observed zeros retained')),
                 irregular_extension='mean over valid target cells within each window; equal weight per window')
             if is_record:
                 protocol.update(tpatch=global_args['tpatch_protocol'],
@@ -521,7 +523,9 @@ def main(args):
                                'MinMax_on_seen_records_train_plus_validation_no_test'),
                 tpatch=global_args.get('tpatch_protocol'), native_time_unit=packet['time_unit'] if is_record else 'seconds',
                 missingness=('original_mask & finite(raw_value); observed zeros retained; invalid PhysioNet negatives masked'
-                             if is_record else 'original_mask & finite(raw_value) & (raw_value != 0)'),
+                             if is_record else ('original_mask & finite(raw_value) & (raw_value != 0); legacy opt-in'
+                             if global_args.get('exen_zero_as_missing', False) else
+                             'original_mask & finite(raw_value); observed zeros retained')),
                 split=global_args['exen_processed_summary'],
                 use_exogenous=train_dataset.use_exogenous,
                 known_future_exogenous_var_ids=sorted(train_dataset.known_future_exogenous_var_ids),

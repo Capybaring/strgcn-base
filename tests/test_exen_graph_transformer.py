@@ -150,10 +150,10 @@ def test_cli_both_modes_and_dag_metric_space(tmp_path,no_exogenous):
 
 
 def test_configs_match_aligned_tasks_and_training():
-    paths=list((ROOT/'config/ExEnGraphTransformer/processed').glob('*.yaml'));assert len(paths)==13
+    paths=list((ROOT/'config/ExEnGraphTransformer/processed').glob('*.yaml'));assert len(paths)==14
     for path in paths:
         c=yaml.safe_load(path.read_text());old=yaml.safe_load((ROOT/'config/ExEnAligned/processed'/path.name).read_text())
-        if path.stem == 'DIST':
+        if path.stem in ('DIST','GHL'):
             # DIST now shares the t-PatchGNN variable-macro evaluation protocol.
             old['train_config']['trainer_name'] = 'TPatchForecastTrainer'
             old['train_config']['metrics'] = ['mse', 'mae', 'rmse']

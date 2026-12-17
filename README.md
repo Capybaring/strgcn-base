@@ -2,6 +2,11 @@
 
 ## 新实验入口
 
+四个不规则外生数据集统一协议（PhysioNet、MIMIC、DIST、GHL）：
+`python scripts/run_four_datasets.py --data-root /path/to/tpatch-data --device cuda:2 --jobs 1`。
+默认六个 baseline、五个 seed（2024–2028）、120 次训练；GHL 为6个 PV+5个 OP，真实零值保留，MIMIC 12→36小时并恢复全部96个变量。详见 [数据协议与 GHL 准备](docs/FOUR_DATASET_PROTOCOL_zh.md)。
+
+
 变量优先、节点提取的三路分层门控均值 MPGNN，MIMIC 12→36：
 `bash scripts/run_mimic_12h36h_hierarchical_mean.sh --device cuda:2`。
 目标状态与时间差参与节点门控，按节点数/变量数求两级均值；默认 FullExo 三个 seed，加 `--compare-exogenous` 同时跑 NoExo，详见 [说明](docs/HIERARCHICAL_MEAN_MPGNN_zh.md)。
@@ -12,7 +17,7 @@ X-X、Y-Y、历史X→历史Y均为 attention 聚合，FullExo、三个 seed，�
 
 MIMIC 12小时历史→36小时预测，六个基线：
 `bash scripts/run_mimic_12h36h_six_baselines.sh --device cuda:2`。
-默认 FullExo、三个 seed，共18次顺序训练；加 `--compare-exogenous` 同时跑 NoExo，详见 [说明](docs/MIMIC_12H36H_SIX_BASELINES_zh.md)。
+默认 FullExo、五个 seed（2024–2028），共30次顺序训练；加 `--compare-exogenous` 同时跑 NoExo，详见 [说明](docs/MIMIC_12H36H_SIX_BASELINES_zh.md)。
 
 MIMIC 12小时历史→36小时预测，原始三路均值 MPGNN 的外生变量对比：
 `bash scripts/run_mimic_12h36h_exogenous.sh --device cuda:2`。

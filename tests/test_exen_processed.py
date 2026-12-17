@@ -15,7 +15,7 @@ from test_exen import graph, model
 def archive(tmp_path):
     t = np.arange(101, dtype=float)
     x = np.column_stack([t + 1, t + 2, t + 3]).astype('float32')
-    x[0, 0] = 0  # valid according to original mask, missing under the user's rule
+    x[0, 0] = 0  # valid measured zero under the new protocol
     x[3, 1] = 0
     x[5, 2] = 0
     x[7, 1] = np.nan
@@ -31,7 +31,7 @@ def archive(tmp_path):
 def test_zero_mask_and_chronological_windows(tmp_path):
     path, g, data = archive(tmp_path)
     p = data['train_data']
-    assert not p['mask'][0, 0] and not p['mask'][3, 1] and not p['mask'][2, 0]
+    assert p['mask'][0, 0] and p['mask'][3, 1] and not p['mask'][2, 0]
     assert not p['mask'][7, 1]
     assert [len(data[k]['windows']) for k in ('train_data','valid_data','test_data')] == [6,2,2]
     for left, right in [('train_data','valid_data'),('valid_data','test_data')]:
@@ -40,25 +40,25 @@ def test_zero_mask_and_chronological_windows(tmp_path):
         assert raw['values'][0, 0] == 0 and raw['mask'][0, 0]  # source unmodified
     ds = ExEnProcessedDataset(data, type='train', global_args=g, known_future_exogenous_var_ids=[])
     first = ds[0]
-    assert not (first[:, 1] == 0).any()
-    assert not ((first[:, 0] == 0) & (first[:, 2] == 0)).any()
+    assert (first[:, 1] == 0).any()
+    assert ((first[:, 0] == 0) & (first[:, 2] == 0)).any()
     b = ds.collate_fn([first])
     assert not ((b['batch_node_type'] == 2) & b['batch_pad_mask'].bool()).any()
     assert int(b['batch_pred_mask'].sum()) == 3
 
 
-def test_train_scaler_ignores_raw_zero_and_preserves_scaled_zero(tmp_path):
+def test_train_scaler_preserves_raw_zero_and_scaled_zero(tmp_path):
     _, g, data = archive(tmp_path)
     scaler = ExEnProcessedMinMaxScaler()
     scaler.fit({'train_data':data['train_data']})
-    assert scaler.minimum[0] == 2 and scaler.ranges[0] == 58
+    assert scaler.minimum[0] == 0 and scaler.ranges[0] == 60
     p = scaler.transform({'train_data':data['train_data']})
     assert p['values'] is data['train_data']['values']  # no full-matrix copies
     ds = ExEnProcessedDataset(p, type='train', global_args=g)
     sample = ds[0]
-    assert (sample[:, 1] == 0).any()  # minimum raw nonzero observation remains valid
+    assert (sample[:, 1] == 0).any()  # minimum raw observation remains valid
     restored = scaler.inverse_transform_mx(np.array([0.,1.]), np.array([0,0]))
-    np.testing.assert_allclose(restored, [2,60])
+    np.testing.assert_allclose(restored, [0,60])
     scaler.save(tmp_path/'scale')
     other = ExEnProcessedMinMaxScaler();other.load(tmp_path/'scale.npz')
     np.testing.assert_allclose(other.minimum, scaler.minimum)
@@ -133,7 +133,7 @@ def test_processed_cli(tmp_path, backend):
 
 
 
-def test_zero_future_targets_are_not_supervised(tmp_path):
+def test_zero_future_targets_are_supervised(tmp_path):
     path, _, _ = archive(tmp_path)
     with np.load(path,allow_pickle=False) as z:
         arrays={key:z[key] for key in z.files}
@@ -144,10 +144,10 @@ def test_zero_future_targets_are_not_supervised(tmp_path):
     data=ExEnProcessedProcessor(g,history_len=7,forecast_len=3,target_names=['Y']).process()
     ds=ExEnProcessedDataset(data,type='train',global_args=g,known_future_exogenous_var_ids=[1])
     b=ds.collate_fn([ds[0]])
-    assert int(b['batch_pred_mask'].sum())==2
+    assert int(b['batch_pred_mask'].sum())==3
     at_eight=torch.isclose(b['batch_timestamp'],torch.tensor(.8))
-    assert not (at_eight & (b['batch_var_idx']==0)).any()
-    assert not (at_eight & (b['batch_var_idx']==1)).any()
+    assert (at_eight & (b['batch_var_idx']==0)).any()
+    assert (at_eight & (b['batch_var_idx']==1)).any()
 
 
 @pytest.mark.parametrize('setting',['all',None])
@@ -165,7 +165,7 @@ def test_default_and_all_enable_future_exogenous(tmp_path,setting):
 
 def test_every_processed_config_enables_all_future_exogenous():
     configs=Path(__file__).resolve().parents[1]/'config/ExEn/processed'
-    assert len(list(configs.glob('*.yaml')))==13
+    assert len(list(configs.glob('*.yaml')))==14
     for path in configs.glob('*.yaml'):
         c=yaml.safe_load(path.read_text())
         assert c['data_config']['dataset_params']['known_future_exogenous_var_ids']=='all',path

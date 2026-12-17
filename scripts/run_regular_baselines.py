@@ -21,8 +21,8 @@ def parser():
     p.add_argument('--seed', type=int, default=3407)
     p.add_argument('--batch-size', type=int, help='Only override batch size when explicitly supplied')
     p.add_argument('--epochs', type=int, help='Otherwise retain source config epochs')
-    p.add_argument('--seq-len', type=int, default=96)
-    p.add_argument('--interpolation', choices=['locf','linear'], default='locf',
+    p.add_argument('--seq-len', type=int, help='Override protocol grid; medical hourly, DIST minutely, GHL secondly')
+    p.add_argument('--interpolation', choices=['locf','linear'], default=None,
                    help='Regular-grid input filling: causal LOCF or window-local linear interpolation')
     p.add_argument('--grid-cache', action=argparse.BooleanOptionalAction, default=True,
                    help='Precompute all splits before training and reuse shared disk archives')
@@ -37,13 +37,33 @@ def parser():
     return p
 
 
+def default_seq_len(config):
+    d = config['data_config']['data_processor_params']
+    if config['data_config']['data_processor_name'] == 'TPatchRecordProcessor':
+        if d.get('dataset') in ('physionet', 'mimic'):
+            return int(d.get('history_hours', 12 if d['dataset'] == 'mimic' else 24))
+    else:
+        name = Path(config['global_config'].get('exen_data_path', '')).stem.upper()
+        if name in ('DIST', 'GHL'):
+            from utils.parse_duration_to_seconds import parse_duration_to_seconds
+            return int(parse_duration_to_seconds(d['history_len']) / (60 if name=='DIST' else 1))
+    return 96
+
+
 def main(argv=None):
     p = parser(); a = p.parse_args(argv)
+    source = yaml.safe_load(a.config.read_text())
+    sys.path.insert(0, str(ROOT))
+    if a.seq_len is None:
+        a.seq_len = default_seq_len(source)
+    if a.interpolation is None:
+        d = source['data_config']['data_processor_params']
+        name = Path(source['global_config'].get('exen_data_path', '')).stem.upper()
+        a.interpolation = 'linear' if d.get('dataset') in ('mimic','physionet') or name in ('DIST','GHL') else 'locf'
     if a.seq_len < 2 or any(v is not None and v < 1 for v in (a.batch_size,a.epochs,a.max_samples_per_split)):
         p.error('Dimensions, epochs, limits and batch size must be positive; seq-len >= 2')
     if a.native_history_only and a.mode == 'FullExo':
         p.error('--native-history-only requires --mode HistExo or NoExo')
-    source = yaml.safe_load(a.config.read_text())
     dc = source['data_config']
     if dc['data_processor_name'] not in ('ExEnProcessedProcessor','TPatchRecordProcessor'):
         p.error('Supported processors: ExEnProcessedProcessor and TPatchRecordProcessor')
@@ -65,6 +85,9 @@ def main(argv=None):
             d['dataset_params']['grid_cache_dir'] = str(a.grid_cache_dir.resolve())
         d['dataloader_params'].update(drop_last=False)
         c['model_config'] = dict(model_name=name,model_params=dict(future_fusion=not a.native_history_only))
+        if a.seq_len < 16:
+            # Keep two or more history patches for short hourly grids.
+            c['model_config']['model_params']['patch_len'] = max(1, a.seq_len // 2)
         if a.small_model:
             c['model_config']['model_params'].update(d_model=8,d_ff=16,n_heads=2,e_layers=1,
                                                     patch_len=min(4,a.seq_len),dropout=0.)

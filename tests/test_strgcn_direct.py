@@ -179,7 +179,7 @@ def test_full_training_cli_dag_space_and_known_future(tmp_path,no_exogenous):
 
 def test_all_processed_configs_are_role_free_and_match_exen_tasks():
     configs = list((ROOT/'config/STRGCNDirect/processed').glob('*.yaml'))
-    assert len(configs)==13
+    assert len(configs)==14
     for path in configs:
         c = yaml.safe_load(path.read_text())
         previous = yaml.safe_load((ROOT/'config/ExEn/processed'/path.name).read_text())

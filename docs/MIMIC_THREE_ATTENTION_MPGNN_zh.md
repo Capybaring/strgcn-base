@@ -1,5 +1,7 @@
 # MIMIC：三路 attention MPGNN，12小时历史→36小时预测
 
+> 2026-12-17 更新：以下为原实验协议说明。当前 MIMIC 默认12→36小时、53Y/43X、全部96列有效，详见 [四数据集统一协议](FOUR_DATASET_PROTOCOL_zh.md)。旧结果仍对应旧协议。
+
 本版本使用 TemporalTripleMPGNN，将 X-X、Y-Y、历史 X→历史 Y 三路的均值聚合
 全部替换为 attention 聚合。变量内 temporal attention、变量嵌入、消息 MLP、
 更新 MLP、残差投影、dropout、两段查询和预测映射保持原样。

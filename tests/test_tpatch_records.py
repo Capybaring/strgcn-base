@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def make_data(root, dataset, n=15):
     dim = dict(mimic=96, physionet=41, activity=12, ushcn=5)[dataset]
-    times = dict(mimic=[0, 23, 24, 30, 48], physionet=[0, 23, 24, 30, 48],
+    times = dict(mimic=[0, 11, 12, 30, 48], physionet=[0, 23, 24, 30, 48],
                  activity=[0, 1000, 2999, 3000, 3999, 4000, 4999, 5000],
                  ushcn=list(np.arange(0, 48.5, .5)))[dataset]
     records = []
@@ -74,7 +74,7 @@ def test_source_split_matches_upstream_before_chunking(tmp_path, dataset):
     if dataset in ('mimic', 'physionet'):
         assert len(p['windows']) == len(p['records'])  # one task per patient, no global sliding
         _, a, h, b, start = p['windows'][0]
-        assert (a, h, b, start) == (0, 2, 5, 0.)  # history <24; horizon includes 48
+        assert (a, h, b, start) == (0, 2, 5, 0.)  # history <12 (MIMIC) or <24 (PhysioNet); horizon includes 48
     elif dataset == 'activity':
         assert [w[4] for w in p['windows'] if w[0] == 0] == [0., 1000.]
         assert p['windows'][0][3] == 5  # first chunk excludes its 4000 ms boundary

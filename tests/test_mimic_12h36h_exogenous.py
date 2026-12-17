@@ -33,12 +33,12 @@ def test_exact_12h_boundary_same_targets_and_no_exogenous_inputs(tmp_path):
     g = {}
     data = TPatchRecordProcessor(g, 'mimic', data_root=tmp_path,
         history_hours=12, forecast_hours=36).process()
-    old = TPatchRecordProcessor({}, 'mimic', data_root=tmp_path).process()
+    old = TPatchRecordProcessor({}, 'mimic', data_root=tmp_path, history_hours=24, forecast_hours=24).process()
     p = data['train_data']
     assert (p['history_native'], p['forecast_native'], p['time_scale']) == (12, 36, 48)
     assert g['tpatch_protocol']['history'] == 12 and g['tpatch_protocol']['forecast'] == 36
-    assert len(p['target_ids']) == 52 and len(p['exogenous_ids']) == 42
-    assert p['baseline_ids'] == [] and not {52, 76} & set(p['target_ids'])
+    assert len(p['target_ids']) == 53 and len(p['exogenous_ids']) == 43
+    assert p['baseline_ids'] == [] and 52 in p['target_ids'] and 76 in p['exogenous_ids']
     assert (old['train_data']['history_native'], old['train_data']['forecast_native']) == (24, 24)
     for split in ('train', 'valid', 'test'):
         assert [r[0] for r in data[f'{split}_data']['records']] == [r[0] for r in old[f'{split}_data']['records']]
@@ -53,7 +53,7 @@ def test_exact_12h_boundary_same_targets_and_no_exogenous_inputs(tmp_path):
         assert hours.max() == 48
         assert (hours[sample[:, 3] == 0] < 12).all()
         assert (hours[sample[:, 3] == 1] >= 12).all()
-        assert not torch.isin(sample[:, 2], torch.tensor([52., 76.])).any()
+        assert (sample[:, 2] == 52.).any()
     x = torch.isin(a[:, 2], torch.tensor(p['exogenous_ids']).float())
     assert ((a[:, 0] == .25) & x & a[:, 3].bool()).any()
     assert not torch.isin(b[:, 2], torch.tensor(p['exogenous_ids']).float()).any()
@@ -135,7 +135,7 @@ def test_both_modes_three_seeds_train_and_export_the_actual_task(tmp_path):
         assert 'prefix mean' in protocol['graph_operator']['fusion']
         assert protocol['graph_operator']['mpgnn_operator_count'] == 3
         assert protocol['use_exogenous'] == (path.parents[2].name == 'FullExo')
-        assert len(protocol['target_ids']) == 52
+        assert len(protocol['target_ids']) == 53
     for seed in (2025, 2026, 2027):
         paths = [out/f'seed_{seed}'/mode/'mimic/checkpoints/record_splits.npz' for mode in ('FullExo', 'NoExo')]
         with np.load(paths[0]) as a, np.load(paths[1]) as b:

@@ -1,5 +1,7 @@
 # 变量优先、节点提取的分层门控均值 MPGNN
 
+> 2026-12-17 更新：以下为原实验协议说明。当前 MIMIC 默认12→36小时、53Y/43X、全部96列有效，详见 [四数据集统一协议](FOUR_DATASET_PROTOCOL_zh.md)。旧结果仍对应旧协议。
+
 TemporalTripleMPGNN 新增 `within_aggregation: hierarchical_mean`、
 `fusion_aggregation: hierarchical_mean`。专用入口将 X-X、Y-Y、历史 X→历史 Y
 三路都设置为此版本，参数互不共享。原均值、三路 softmax attention 和旧实验入口保留。

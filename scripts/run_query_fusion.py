@@ -116,10 +116,11 @@ def main():
     p.add_argument("--output", required=True, type=Path)
     p.add_argument("--data-root", required=True, type=Path)
     p.add_argument("--dist-data", type=Path, default=ROOT / "data/processed/DIST.npz")
+    p.add_argument("--ghl-data", type=Path, default=ROOT / "data/processed/GHL.npz")
     p.add_argument(
         "--datasets",
         nargs="+",
-        choices=["activity", "mimic", "physionet", "ushcn", "dist"],
+        choices=["activity", "mimic", "physionet", "ushcn", "dist", "ghl"],
         default=["activity", "mimic", "physionet", "ushcn"],
     )
     p.add_argument(
@@ -216,14 +217,14 @@ def main():
                     run = out / backbone / dataset / str(seed) / variant
                     run.mkdir(parents=True)
                     config_source = (
-                        ROOT / f"config/{backbone}/processed/DIST.yaml"
-                        if dataset == "dist"
+                        ROOT / f"config/{backbone}/processed/{dataset.upper()}.yaml"
+                        if dataset in ("dist", "ghl")
                         else ROOT / f"config/{backbone}/tpatch/{dataset}.yaml"
                     )
                     c = yaml.safe_load(config_source.read_text())
-                    if dataset == "dist":
+                    if dataset in ("dist", "ghl"):
                         c["global_config"]["exen_data_path"] = str(
-                            a.dist_data.resolve()
+                            (a.dist_data if dataset == "dist" else a.ghl_data).resolve()
                         )
                     else:
                         c["global_config"]["tpatch_data_root"] = str(data_root)
@@ -233,7 +234,7 @@ def main():
                     if a.max_samples_per_split:
                         c["data_config"]["data_processor_params"][
                             "max_windows_per_split"
-                            if dataset == "dist"
+                            if dataset in ("dist", "ghl")
                             else "max_samples_per_split"
                         ] = a.max_samples_per_split
                     dp = c["data_config"]["dataset_params"]

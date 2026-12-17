@@ -6,7 +6,8 @@ from utils.parse_duration_to_seconds import parse_duration_to_seconds
 
 class ExEnProcessedProcessor:
     def __init__(self, global_args, history_len, forecast_len, target_names,
-                 split_ratios=(.6, .2, .2), max_windows_per_split=None, **kwargs):
+                 split_ratios=(.6, .2, .2), max_windows_per_split=None,
+                 zero_as_missing=False, **kwargs):
         self.global_args = global_args
         self.path = Path(global_args['exen_data_path'])
         self.history = parse_duration_to_seconds(history_len)
@@ -14,6 +15,9 @@ class ExEnProcessedProcessor:
         self.targets = list(target_names)
         self.ratios = np.asarray(split_ratios, dtype=float)
         self.limit = max_windows_per_split
+        if not isinstance(zero_as_missing, bool):
+            raise ValueError("zero_as_missing must be boolean")
+        self.zero_as_missing = zero_as_missing
         if (not np.isfinite([self.history, self.forecast]).all()
                 or min(self.history, self.forecast) <= 0):
             raise ValueError('History and forecast durations must be positive and finite')
@@ -37,8 +41,10 @@ class ExEnProcessedProcessor:
             raise ValueError('time must be finite and strictly increasing')
         if not np.isin(original_mask, [0, 1]).all():
             raise ValueError('mask must contain only 0/1')
-        # User's dataset rule: ALL raw zeros are missing, including originally observed zeros.
-        mask = original_mask.astype(bool) & np.isfinite(x) & (x != 0)
+        # Missingness follows the explicit mask; observed zeros are real values.
+        mask = original_mask.astype(bool) & np.isfinite(x)
+        if self.zero_as_missing:  # explicit opt-in for legacy experiments only
+            mask &= x != 0
         if not self.targets or len(set(self.targets)) != len(self.targets) or not set(self.targets) < set(names):
             raise ValueError('target_names must select some, but not all, archive variables')
         target_ids = [names.index(n) for n in self.targets]
@@ -67,6 +73,6 @@ class ExEnProcessedProcessor:
             summary[split] = dict(windows=len(windows), candidate_windows=cuts[s+1]-cuts[s],
                 first_start=windows[0][3], last_end=windows[-1][3]+duration)
         self.global_args.update(dataset_name=self.path.stem, exen_variable_names=names,
-            exen_processed_summary=summary, exen_zero_as_missing=True)
+            exen_processed_summary=summary, exen_zero_as_missing=self.zero_as_missing)
         result['seen_data'] = result['train_data']
         return result

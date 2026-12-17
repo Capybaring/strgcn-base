@@ -38,7 +38,7 @@ def setup(root, dataset, backbone):
         packet,
         type="train",
         global_args=g,
-        patch_size={"activity": 300, "mimic": 8, "physionet": 8, "ushcn": 2}[dataset],
+        patch_size={"activity": 300, "mimic": 4, "physionet": 8, "ushcn": 2}[dataset],
     )
     params = {"hid_dim": 8, "n_heads": 1, "fusion_mode": "none"}
     if backbone == "mtand":
@@ -72,7 +72,7 @@ def test_native_parity_and_identical_task_information(tmp_path, dataset, backbon
         packet,
         type="train",
         global_args={"device": "cpu"},
-        patch_size={"activity": 300, "mimic": 8, "physionet": 8, "ushcn": 2}[dataset],
+        patch_size={"activity": 300, "mimic": 4, "physionet": 8, "ushcn": 2}[dataset],
         backbone_history="yx",
         known_future_exogenous_var_ids=[],
     )
@@ -90,10 +90,9 @@ def test_native_parity_and_identical_task_information(tmp_path, dataset, backbon
     assert "batch_train_mask" not in b  # Shared trainer/plugin code is unchanged.
     assert not ((b["batch_node_type"] == 2) & b["batch_pad_mask"].bool()).any()
     if dataset == "mimic":
-        assert not torch.isin(
-            b["batch_var_idx"][b["batch_pad_mask"].bool()], torch.tensor([52, 76])
-        ).any()
-        assert len(ds.backbone_ids) == 94
+        assert 52 in packet["target_ids"] and 76 in packet["exogenous_ids"]
+        assert len(ds.backbone_ids) == 96
+        assert set(packet["target_ids"]) | set(packet["exogenous_ids"]) == set(range(96))
     features = model.encode_queries(b)
     if backbone == "mtand":
         native = model.core(

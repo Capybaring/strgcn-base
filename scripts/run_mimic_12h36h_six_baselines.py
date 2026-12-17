@@ -37,6 +37,8 @@ def build_config(model, seed, mode, args):
             known_future_exogenous_var_ids='all' if full else [])
         d['dataloader_params']['drop_last'] = False
         c['model_config'] = dict(model_name=model, model_params=dict(future_fusion=True))
+        if args.seq_len < 16:
+            c['model_config']['model_params']['patch_len'] = max(1, args.seq_len // 2)
         if args.small_model:
             c['model_config']['model_params'].update(d_model=8, d_ff=16, n_heads=2,
                 e_layers=1, patch_len=4, dropout=0.)
@@ -46,10 +48,10 @@ def build_config(model, seed, mode, args):
             eval_metric_key='mse', eval_metric_min_is_best=True, enable_autocast=False, do_inverse_scaling=False)
     else:
         # Preserve dag_mlp_linear: historical Y/X backbone + output-time MLP.
-        # Halve patch spans with the history: t-Patch keeps 3 patches, Hi-Patch 2.
+        # Source configs already use the 12-hour protocol: t-Patch keeps 3 patches, Hi-Patch 2.
         # mTAND inherits this packing helper but its native encoder has no patches.
         dp = d['dataset_params']
-        dp.update(patch_size=dp['patch_size']*12./24., backbone_history='yx',
+        dp.update(backbone_history='yx',
             include_future_x=False, future_alignment='linear', use_exogenous=full,
             known_future_exogenous_var_ids='all' if full else [])
         params = c['model_config']['model_params']
@@ -93,11 +95,11 @@ def main():
     parser.add_argument('--data-root', type=Path, default=ROOT/'data/tpatch-data')
     parser.add_argument('--output', type=Path)
     parser.add_argument('--device', default='cpu')
-    parser.add_argument('--seeds', type=int, nargs='+', default=[2025, 2026, 2027])
+    parser.add_argument('--seeds', type=int, nargs='+', default=[2024, 2025, 2026, 2027, 2028])
     parser.add_argument('--models', choices=MODELS, nargs='+', default=list(MODELS))
     parser.add_argument('--input-mode', choices=['FullExo', 'NoExo'], default='FullExo')
     parser.add_argument('--compare-exogenous', action='store_true', help='Run both FullExo and NoExo')
-    parser.add_argument('--seq-len', type=int, default=96, help='Regular baselines: history grid points')
+    parser.add_argument('--seq-len', type=int, default=12, help='Regular baselines: hourly history grid points')
     parser.add_argument('--epochs', type=int, help='Otherwise retain original baseline limit (30)')
     parser.add_argument('--max-samples-per-split', type=int)
     parser.add_argument('--small-model', action='store_true')
@@ -119,9 +121,9 @@ def main():
         regular_seq_len=8 if args.small_model else args.seq_len, regular_interpolation='linear',
         regular_grid_cache='precompute before training; shared task-content-keyed archives',
         patch_sizes_hours={'TPatchQueryFusion':4, 'HiPatchQueryFusion':6, 'MTANQueryFusion':4},
-        patch_rule='scale source spans by 12/24 to preserve original patch counts; mTAND uses patches only for packing',
+        patch_rule='12-hour source spans preserve original patch counts; mTAND uses patches only for packing',
         native_regularization='retained, including mTAND KL', original_model_code_unchanged=True,
-        role_file_unchanged=True, effective_target_count=52, effective_exogenous_count=42,
+        role_file_unchanged=True, effective_target_count=53, effective_exogenous_count=43,
         epochs_override=args.epochs, early_stopping=True, execution='sequential seeds, input modes and models',
         std_definition='sample standard deviation across successful seeds (ddof=1); check complete',
         diagnostic=bool(args.small_model or args.max_samples_per_split or (args.epochs is not None and args.epochs < 30)),

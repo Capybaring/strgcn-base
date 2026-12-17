@@ -13,7 +13,7 @@ from sklearn.model_selection import train_test_split
 
 
 TASKS = {
-    'mimic': (96, 24., 24., 'hours'),
+    'mimic': (96, 12., 36., 'hours'),
     'physionet': (41, 24., 24., 'hours'),
     'activity': (12, 3000., 1000., 'milliseconds'),
     'ushcn': (5, 24., 1., 'months'),
@@ -145,9 +145,9 @@ class TPatchRecordProcessor:
                 raise ValueError('Role names disagree with role index arrays')
         if self.all_variables_as_targets:
             exo, endo = [], list(range(dim))
-        # Keep unresolved original columns in the schema, but do not silently train on them.
-        excluded = [52, 76] if self.dataset == 'mimic' else []
-        targets = [j for j in endo if j not in excluded]
+        # All original features now have explicit roles.
+        excluded = []
+        targets = list(endo)
         if not targets or (not exo and not self.all_variables_as_targets):
             raise ValueError('Task requires both nonempty target and conditioning groups')
         records, paths = self._load(dim)

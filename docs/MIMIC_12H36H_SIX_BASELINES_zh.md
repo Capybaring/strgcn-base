@@ -1,11 +1,11 @@
 # 六个基线：MIMIC 12小时历史→36小时预测
 
-本入口对应现有六基线，默认使用 FullExo，seed=2025/2026/2027，共18次顺序训练。
+本入口对应现有六基线，默认使用 FullExo，seed=2024/2025/2026/2027/2028，共30次顺序训练。
 仅运行 MIMIC，不接续其他数据集，也不包含 TemporalTripleMPGNN。
 
 | 模型 | 既有实现与输入方式 | 新历史窗口适配 |
 | --- | --- | --- |
-| DAG | 官方规则核心＋线性网格，未来 X 使用原生入口 | 96点覆盖前12小时 |
+| DAG | 官方规则核心＋线性网格，未来 X 使用原生入口 | 12点覆盖前12小时 |
 | CrossLinear | 官方规则核心＋既有未来 X 输出融合 | 同上 |
 | XLinears | 官方规则核心＋既有未来 X 输出融合 | 同上 |
 | t-PatchGNN | 历史 Y/X 骨干＋既有 `dag_mlp_linear` 输出融合 | patch 跨度8→4小时，保留3个 patch |
@@ -21,13 +21,13 @@ batch_size=32、最多30轮、原早停 patience=5、学习率、优化器、调
 ## 统一预测任务
 
 - 历史 `[0,12)` 小时，预测 `[12,48]` 小时；时间编码仍按48小时归一化。
-- 52个有效内生变量作为目标；42个外生变量为条件。
-- 原角色文件不变，52=Albumin、76=Pre-Admission 仍不使用。
+- 53个内生变量作为目标；43个外生变量为条件。
+- 新版角色文件恢复全部96列：52=Albumin 为内生，76=Pre-Admission 为外生。
 - 原始患者划分 split_seed=42、归一化和评价方式保持一致。
 - 使用原始不规则 Y 观测作为监督与评价点，不插值标签。
 
-三个规则模型沿用96点历史网格：步长为12/96=0.125小时（7.5分钟），
-未来网格长度为 `ceil(36/0.125)+1=289`，输出再对齐原始 Y 查询时刻。
+三个规则模型使用12点小时网格：步长为1小时，
+未来网格长度为 `ceil(36/1)+1=37`（含终点），输出再对齐原始 Y 查询时刻。
 继续在训练前预计算插值和对齐；共享磁盘缓存包含任务窗口与实际输入内容，
 不会误用旧24→24任务的插值结果。默认规则网格文件位于 `cache/regular_grid_v2/`。
 
@@ -49,13 +49,13 @@ bash scripts/run_mimic_12h36h_six_baselines.sh --device cuda:2
 可使用 `PYTHON` 指定 Python、`RUN_DIR` 指定尚不存在的输出目录，
 `EPOCHS` 显式覆盖轮数；正常正式对比建议保留原30轮上限与早停。
 
-只生成18份配置，不训练：
+只生成30份配置，不训练：
 
 ```bash
 DRY_RUN=1 bash scripts/run_mimic_12h36h_six_baselines.sh --device cuda:2
 ```
 
-同时跑 FullExo 与 NoExo，共36次训练：
+同时跑 FullExo 与 NoExo，共60次训练：
 
 ```bash
 bash scripts/run_mimic_12h36h_six_baselines.sh --device cuda:2 --compare-exogenous

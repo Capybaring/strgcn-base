@@ -169,7 +169,7 @@ def test_full_cli_training_evaluation_and_operator_manifest(tmp_path,no_exogenou
 
 def test_all_configs_preserve_data_training_and_shared_operator_settings():
     paths=list((ROOT/'config/ExEnAligned/processed').glob('*.yaml'))
-    assert len(paths)==13
+    assert len(paths)==14
     for path in paths:
         c=yaml.safe_load(path.read_text())
         joint=yaml.safe_load((ROOT/'config/STRGCNDirect/processed'/path.name).read_text())

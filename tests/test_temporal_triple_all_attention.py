@@ -182,7 +182,7 @@ def test_three_seeds_train_and_record_three_attention_protocol(tmp_path):
         assert p['graph_operator']['attention_mpgnn_count'] == 3
         assert p['graph_operator']['within_role_aggregation'] == p['graph_operator']['fusion_aggregation'] == 'attention'
         assert p['tpatch']['history'] == 12 and p['tpatch']['forecast'] == 36
-        assert p['use_exogenous'] and len(p['target_ids']) == 52
+        assert p['use_exogenous'] and len(p['target_ids']) == 53
 
 
 def test_attention_summary_does_not_hide_missing_seeds(tmp_path):

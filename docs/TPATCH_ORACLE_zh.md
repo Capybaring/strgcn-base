@@ -1,5 +1,7 @@
 # t-PatchGNN 四数据集：批次条件、批量注意力和官方评估口径
 
+> 2026-12-17 更新：以下为原实验协议说明。当前 MIMIC 默认12→36小时、53Y/43X、全部96列有效，详见 [四数据集统一协议](FOUR_DATASET_PROTOCOL_zh.md)。旧结果仍对应旧协议。
+
 本入口读取 `data/tpatch-data/{mimic,physionet,activity,ushcn}/processed/` 内的 `.pt` 记录，保留补充实验的“给定真实未来 X，预测未来 Y”设定。角色索引仍位于 `config/tpatch/roles/`，模型保持 **4层时间注意力＋3层跨变量注意力**，没有加入patch聚合或改变预测任务。
 
 ## 文件组织

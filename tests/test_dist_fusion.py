@@ -121,7 +121,7 @@ def test_dist_cli_metrics_and_chronological_exports(tmp_path, model, mode):
     assert report['test']['rmse'] == pytest.approx(expected_mse ** .5, rel=1e-6)
     # The limit selects only the first two training windows; held-out maxima are larger.
     with np.load(saved / 'scaler.npz') as scale:
-        assert scale['minimum'][0] == 2 and scale['ranges'][0] == 18
+        assert scale['minimum'][0] == 0 and scale['ranges'][0] == 20  # Observed zero is valid.
 
 
 def test_dist_runners_select_processed_configs_and_separate_modes(tmp_path):

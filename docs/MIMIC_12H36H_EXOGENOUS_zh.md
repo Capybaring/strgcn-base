@@ -1,5 +1,7 @@
 # MIMIC：12小时历史→36小时预测，FullExo 与 NoExo 对比
 
+> 2026-12-17 更新：以下为原实验协议说明。当前 MIMIC 默认12→36小时、53Y/43X、全部96列有效，详见 [四数据集统一协议](FOUR_DATASET_PROTOCOL_zh.md)。旧结果仍对应旧协议。
+
 本入口仅运行原始 TemporalTripleMPGNN 三路均值版本，不修改模型代码。
 X-X、Y-Y 和历史 X→历史 Y 都为原均值聚合；保留变量内 temporal attention、
 变量嵌入、消息/更新 MLP、残差投影与 Y/X 两段查询。

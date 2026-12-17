@@ -24,12 +24,12 @@ runner = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(runner)
 
 
-def test_eighteen_plans_match_old_baseline_contracts_except_window_and_patch_span(tmp_path):
+def test_plans_match_baseline_contracts_with_new_window_and_patch_span(tmp_path):
     new, old = tmp_path/'new', tmp_path/'old'
     env = dict(os.environ, PYTHON=sys.executable, RUN_DIR=str(new), DRY_RUN='1',
         INPUT_MODE='NoExo', BATCH_SIZE='1', SEED='3407', FUSION_AGGREGATION='attention')
     env.pop('EPOCHS', None)
-    result = subprocess.run(['bash', 'scripts/run_mimic_12h36h_six_baselines.sh', '--device', 'cuda:2'],
+    result = subprocess.run(['bash', 'scripts/run_mimic_12h36h_six_baselines.sh', '--device', 'cuda:2', '--seeds', '2025', '2026', '2027'],
         cwd=ROOT, env=env, capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stdout+result.stderr
     result = subprocess.run([sys.executable, 'scripts/run_six_baselines_multiseed.py',
@@ -58,8 +58,6 @@ def test_eighteen_plans_match_old_baseline_contracts_except_window_and_patch_spa
             assert a['data_processor_params']['split_seed'] == 42
             assert a['dataset_name'] == b['dataset_name']
             expected = dict(b['dataset_params'])
-            if family == 'irregular':
-                expected['patch_size'] /= 2
             assert a['dataset_params'] == expected
             assert c['train_config']['batch_size'] == 32
             assert c['train_config']['trainer_params']['max_epoch_num'] == 30
@@ -70,7 +68,7 @@ def test_eighteen_plans_match_old_baseline_contracts_except_window_and_patch_spa
 def test_adapters_use_twelve_hours_only_and_identical_irregular_targets(tmp_path, model, mode):
     make_mimic(tmp_path)
     args = SimpleNamespace(data_root=tmp_path, device='cpu', max_samples_per_split=1,
-        small_model=False, seq_len=96, epochs=None)
+        small_model=False, seq_len=12, epochs=None)
     config = runner.build_config(model, 2025, mode, args)
     d, g = config['data_config'], {}
     data = TPatchRecordProcessor(g, **d['data_processor_params']).process()
@@ -81,23 +79,25 @@ def test_adapters_use_twelve_hours_only_and_identical_irregular_targets(tmp_path
     batch = ds.collate_fn([ds[0]])
     mask = batch['batch_pad_mask'].bool()
     query = batch['batch_pred_mask'].bool()
-    assert query.sum() == 5*52
+    assert query.sum() == 5*53
     assert batch['batch_timestamp'][query].min() == .25
     assert batch['batch_timestamp'][query].max() == 1.
-    assert len(set(batch['batch_var_idx'][query].tolist())) == 52
-    assert not torch.isin(batch['batch_var_idx'][mask], torch.tensor([52, 76])).any()
+    assert len(set(batch['batch_var_idx'][query].tolist())) == 53
+    assert (batch['batch_var_idx'][query] == 52).any()
+    assert not (batch['batch_var_idx'][query] == 76).any()
+    assert ((batch['batch_var_idx'][mask] == 76).any().item()) == (mode == 'FullExo')
     if mode == 'NoExo':
         assert set(batch['batch_node_type'][mask].tolist()) == {1, 3}
     else:
         assert ((batch['batch_node_type'] == 2) & mask).any()
     if model in runner.REGULAR:
-        assert g['regular_grid']['seq_len'] == 96
-        assert g['regular_grid']['pred_len'] == 289
-        assert g['regular_grid']['step_native'] == .125
+        assert g['regular_grid']['seq_len'] == 12
+        assert g['regular_grid']['pred_len'] == 37
+        assert g['regular_grid']['step_native'] == 1.
         assert g['regular_grid']['history_native'] == 12
     else:
         source = yaml.safe_load((ROOT/f'config/{model}/tpatch/mimic.yaml').read_text())
-        assert ds.npatch == math.ceil(24/source['data_config']['dataset_params']['patch_size'])
+        assert ds.npatch == math.ceil(12/source['data_config']['dataset_params']['patch_size'])
         prefix = 'batch_backbone_mtan_' if model == 'MTANQueryFusion' else 'batch_backbone_'
         times, observed = batch[prefix+'times'], batch[prefix+'mask'].bool()
         if model == 'MTANQueryFusion':
@@ -123,7 +123,7 @@ def test_all_six_models_train_and_export_12h36h_protocol(tmp_path, mode):
         p = metrics['protocol']
         assert p['tpatch']['history'] == 12 and p['tpatch']['forecast'] == 36
         assert p['use_exogenous'] == (mode == 'FullExo')
-        assert len(p['target_ids']) == 52
+        assert len(p['target_ids']) == 53
         if path.parents[1].name in runner.REGULAR:
             assert p['regular_grid']['history_native'] == 12
             assert p['regular_grid']['pred_len'] == 25  # Small 8-point history grid.
@@ -137,7 +137,8 @@ def test_both_mode_plans_and_partial_seed_summary(tmp_path):
         '--output', str(tmp_path/'plan'), '--compare-exogenous', '--plan-only'],
         cwd=ROOT, capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stdout+result.stderr
-    assert len(list((tmp_path/'plan').glob('seed_*/*/*/config.yaml'))) == 36
+    assert len(list((tmp_path/'plan').glob('seed_*/*/*/config.yaml'))) == 60
+    assert json.loads((tmp_path/'plan'/'manifest.json').read_text())['seeds'] == [2024, 2025, 2026, 2027, 2028]
     rows = [dict(model='DAG', input_mode='FullExo', seed=s, exit_code=0, mse=v, mae=v/2)
         for s, v in [(2025, 1.), (2026, 3.)]]
     rows.append(dict(model='DAG', input_mode='NoExo', seed=2025, exit_code=1, mse=None, mae=None))
