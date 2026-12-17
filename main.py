@@ -475,10 +475,7 @@ def main(args):
             if model_config['model_name'] in ('DecayMPGNN', 'CausalGraphMPGNN', 'TripleMPGNN', 'TTCNMPGNN', 'TemporalAttentionMPGNN', 'TemporalTripleMPGNN', 'TemporalJointMPGNN'):
                 protocol['graph_operator'] = model.protocol()
                 protocol['relation_scope'] = ('variable_temporal_attention_then_joint_all_variable_mean_mpgnn'
-                    if model_config['model_name'] == 'TemporalJointMPGNN' else ('variable_temporal_attention_then_triple_attention_mpgnn'
-                    if model.within_aggregation == 'attention' and model.fusion_aggregation == 'attention' else 'variable_temporal_attention_attention_within_role_mean_xy_fusion'
-                    if model.within_aggregation == 'attention' else 'variable_temporal_attention_mean_within_role_attention_xy_fusion'
-                    if model.fusion_aggregation == 'attention' else 'variable_temporal_attention_then_triple_mean_mpgnn')
+                    if model_config['model_name'] == 'TemporalJointMPGNN' else protocol['graph_operator']['relation_scope']
                     if model_config['model_name'] == 'TemporalTripleMPGNN' else 'variable_local_temporal_attention_late_identity_mean_x_to_y_fusion'
                     if model_config['model_name'] == 'TemporalAttentionMPGNN' else 'causal_point_ttcn_with_mean_historical_x_to_y_fusion'
                     if model_config['model_name'] == 'TTCNMPGNN' else 'triple_causal_mpgnn_with_directed_historical_x_to_y_fusion'
@@ -567,10 +564,7 @@ def main(args):
             if model_config['model_name'] in ('DecayMPGNN', 'CausalGraphMPGNN', 'TripleMPGNN', 'TTCNMPGNN', 'TemporalAttentionMPGNN', 'TemporalTripleMPGNN', 'TemporalJointMPGNN'):
                 protocol['graph_operator'] = model.protocol()
                 protocol['relation_scope'] = ('variable_temporal_attention_then_joint_all_variable_mean_mpgnn'
-                    if model_config['model_name'] == 'TemporalJointMPGNN' else ('variable_temporal_attention_then_triple_attention_mpgnn'
-                    if model.within_aggregation == 'attention' and model.fusion_aggregation == 'attention' else 'variable_temporal_attention_attention_within_role_mean_xy_fusion'
-                    if model.within_aggregation == 'attention' else 'variable_temporal_attention_mean_within_role_attention_xy_fusion'
-                    if model.fusion_aggregation == 'attention' else 'variable_temporal_attention_then_triple_mean_mpgnn')
+                    if model_config['model_name'] == 'TemporalJointMPGNN' else protocol['graph_operator']['relation_scope']
                     if model_config['model_name'] == 'TemporalTripleMPGNN' else 'variable_local_temporal_attention_late_identity_mean_x_to_y_fusion'
                     if model_config['model_name'] == 'TemporalAttentionMPGNN' else 'causal_point_ttcn_with_mean_historical_x_to_y_fusion'
                     if model_config['model_name'] == 'TTCNMPGNN' else 'triple_causal_mpgnn_with_directed_historical_x_to_y_fusion'

@@ -2,6 +2,10 @@
 
 ## 新实验入口
 
+变量优先、节点提取的三路分层门控均值 MPGNN，MIMIC 12→36：
+`bash scripts/run_mimic_12h36h_hierarchical_mean.sh --device cuda:2`。
+目标状态与时间差参与节点门控，按节点数/变量数求两级均值；默认 FullExo 三个 seed，加 `--compare-exogenous` 同时跑 NoExo，详见 [说明](docs/HIERARCHICAL_MEAN_MPGNN_zh.md)。
+
 MIMIC 12小时历史→36小时预测，只跑自己的三路 attention MPGNN：
 `bash scripts/run_mimic_12h36h_three_attention.sh --device cuda:2`。
 X-X、Y-Y、历史X→历史Y均为 attention 聚合，FullExo、三个 seed，共3次顺序训练，详见 [说明](docs/MIMIC_THREE_ATTENTION_MPGNN_zh.md)。

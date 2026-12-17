@@ -2,30 +2,41 @@
 import torch
 from .TemporalAttentionMPGNN import TemporalAttentionMPGNN, LateVariablePrefixMPGNN
 from .LateVariableAttentionMPGNN import LateVariableAttentionMPGNN
+from .LateVariableHierarchicalMeanMPGNN import LateVariableHierarchicalMeanMPGNN
 
 
 class TemporalTripleMPGNN(TemporalAttentionMPGNN):
     def __init__(self, *args, fusion_aggregation='mean', within_aggregation='mean',
                  checkpoint_aggregation=True, **kwargs):
-        if fusion_aggregation not in ('mean', 'attention'):
-            raise ValueError('fusion_aggregation must be mean or attention')
-        if within_aggregation not in ('mean', 'attention'):
-            raise ValueError('within_aggregation must be mean or attention')
+        choices = ('mean', 'attention', 'hierarchical_mean')
+        if fusion_aggregation not in choices or within_aggregation not in choices:
+            raise ValueError('Aggregation must be mean, attention or hierarchical_mean')
         super().__init__(*args, **kwargs)
         self.within_x = LateVariablePrefixMPGNN(self.hid_dim, self.fusion.dropout.p)
         self.within_y = LateVariablePrefixMPGNN(self.hid_dim, self.fusion.dropout.p)
         self.fusion_aggregation = fusion_aggregation
         self.within_aggregation = within_aggregation
-        names = (['within_x', 'within_y'] if within_aggregation == 'attention' else [])
-        if fusion_aggregation == 'attention':
+        names = (['within_x', 'within_y'] if within_aggregation != 'mean' else [])
+        if fusion_aggregation != 'mean':
             names.append('fusion')
         # Independent Q/K draws per branch, without changing the mean model's
         # common weights or the RNG stream used by the rest of training.
         with torch.random.fork_rng(devices=[]):
             for name in names:
-                setattr(self, name, LateVariableAttentionMPGNN(getattr(self, name), self.hid_dim,
-                    self.query_y.chunk_size, self.query_y.score_budget,
-                    self.query_y.backend, checkpoint_aggregation, preserve_rng=False))
+                aggregation = fusion_aggregation if name == 'fusion' else within_aggregation
+                if aggregation == 'attention':
+                    op = LateVariableAttentionMPGNN(getattr(self, name), self.hid_dim,
+                        self.query_y.chunk_size, self.query_y.score_budget,
+                        self.query_y.backend, checkpoint_aggregation, preserve_rng=False)
+                else:
+                    op = LateVariableHierarchicalMeanMPGNN(getattr(self, name), self.hid_dim,
+                        self.num_vars, self.query_y.chunk_size, self.query_y.score_budget,
+                        checkpoint_aggregation, preserve_rng=False)
+                setattr(self, name, op)
+
+    def _propagate(self, op, y, x, yt, xt, yvalid, source_valid, ytypes, xtypes, yvar, xvar):
+        inputs = (y, x, yt, xt, yvalid, source_valid, ytypes, xtypes)
+        return op(*inputs, yvar, xvar, self.is_static[xvar]) if isinstance(op, LateVariableHierarchicalMeanMPGNN) else op(*inputs)
 
     def fuse_features(self, hy, hx, yt, xt, yv, historical_x, ytypes, xtypes,
                       lag, yvar, xvar):
@@ -35,16 +46,16 @@ class TemporalTripleMPGNN(TemporalAttentionMPGNN):
         y, x = torch.cat((hy, ey), -1), torch.cat((hx, ex), -1)
         # Parallel branches: Y never reads X here. All same-role variables
         # participate; same-variable/self messages are retained as in TripleMPGNN.
-        x_new = self.within_x(x, x, xt, xt, xv, xv, xtypes, xtypes)
+        x_new = self._propagate(self.within_x, x, x, xt, xt, xv, xv, xtypes, xtypes, xvar, xvar)
         y_source_times = torch.where(yv, yt, float('inf'))
-        y_new = self.within_y(y, y, yt, y_source_times, yv, yv, ytypes, ytypes)
+        y_new = self._propagate(self.within_y, y, y, yt, y_source_times, yv, yv, ytypes, ytypes, yvar, yvar)
         # Static baseline features remain unchanged as receivers. Duplicate
         # static observations were already removed by the inherited packer.
         x_new = torch.where((self.is_static[xvar] | ~xv)[..., None], hx, x_new)
         y_new = torch.where(yv[..., None], y_new, hy)
         # Reattach identity explicitly; each MPNN emits D-dimensional points.
         x, y = torch.cat((x_new, ex), -1), torch.cat((y_new, ey), -1)
-        fused = self.fusion(y, x, yt, xt, yv, historical_x, ytypes, xtypes)
+        fused = self._propagate(self.fusion, y, x, yt, xt, yv, historical_x, ytypes, xtypes, yvar, xvar)
         return fused, self.x_memory(x)
 
     def protocol(self):
@@ -61,6 +72,15 @@ class TemporalTripleMPGNN(TemporalAttentionMPGNN):
         result['fusion_aggregation'] = self.fusion_aggregation
         result['within_role_aggregation'] = self.within_aggregation
         result['attention_mpgnn_count'] = 2*int(self.within_aggregation == 'attention') + int(self.fusion_aggregation == 'attention')
+        scopes = {
+            ('mean', 'mean'): 'variable_temporal_attention_then_triple_mean_mpgnn',
+            ('mean', 'attention'): 'variable_temporal_attention_mean_within_role_attention_xy_fusion',
+            ('attention', 'mean'): 'variable_temporal_attention_attention_within_role_mean_xy_fusion',
+            ('attention', 'attention'): 'variable_temporal_attention_then_triple_attention_mpgnn',
+            ('hierarchical_mean', 'hierarchical_mean'): 'variable_temporal_attention_then_triple_hierarchical_gated_mean_mpgnn',
+        }
+        result['relation_scope'] = scopes.get((self.within_aggregation, self.fusion_aggregation),
+            f'variable_temporal_attention_within_{self.within_aggregation}_fusion_{self.fusion_aggregation}')
         if self.fusion_aggregation == 'attention':
             result.update(
                 architecture='variable temporal attention; X-X/Y-Y mean MPGNN; X-Y attention-aggregation MPGNN',
@@ -80,6 +100,20 @@ class TemporalTripleMPGNN(TemporalAttentionMPGNN):
                 mpgnn_attention_initialization='independent random K per branch, zero Q; initially uniform over legal neighbors; shared mean weights and RNG unchanged',
                 checkpoint_aggregation=self.within_x.checkpoint_aggregation,
                 checkpoint_scope='MPGNN attention aggregations plus existing optional temporal/query checkpointing')
+        count = 2*int(self.within_aggregation == 'hierarchical_mean')+int(self.fusion_aggregation == 'hierarchical_mean')
+        result['hierarchical_mean_mpgnn_count'] = count
+        if count:
+            result.update(
+                architecture=f'variable temporal attention; {self.within_aggregation} X-X/Y-Y; {self.fusion_aggregation} X-Y',
+                within_role_aggregation=self.within_aggregation,
+                attention_layout=f'variable-local temporal attention; within-role {self.within_aggregation}; fusion {self.fusion_aggregation}',
+                hierarchical_mean='variable sigmoid gate; receiver-state/source-state/time-gap sigmoid node gate; arithmetic mean within each variable then across nonempty variables',
+                gate_normalization='divide by legal node counts and nonempty variable counts, never gate sums; no softmax or hard threshold',
+                gate_initialization='zero query projections, zero biases/time weights; variable/node gates initially 0.5 each',
+                checkpoint_aggregation=getattr(self.within_x if self.within_aggregation == 'hierarchical_mean' else self.fusion, 'checkpoint_aggregation'),
+                checkpoint_scope='gated-mean pair scores, masks and counts recomputed inside receiver chunks')
+            if self.fusion_aggregation == 'hierarchical_mean':
+                result['fusion'] = 'historical X -> historical Y only; variable selection then state/time-dependent node gates and two arithmetic means'
         if not self.is_exo.any():
             result.update(active_mpgnn_message_branches=['Y-Y'],
                 inactive_message_branches=['X-X', 'X-Y', 'query-X'],
