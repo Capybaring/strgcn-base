@@ -18,7 +18,7 @@ DATASETS = ('physionet', 'mimic', 'dist', 'ghl')
 SEEDS = (2024, 2025, 2026, 2027, 2028)
 REGULAR = ('DAG', 'CrossLinear', 'XLinears')
 IRREGULAR = ('TPatchQueryFusion', 'HiPatchQueryFusion', 'MTANQueryFusion')
-GRID = {'physionet': 24, 'mimic': 12, 'dist': 30, 'ghl': 300}
+GRID = {'physionet': 24, 'mimic': 12, 'dist': 40, 'ghl': 60}
 
 
 def source_config(model, dataset):
@@ -55,6 +55,8 @@ def run_main(a, model, dataset, seed, run):
         config['global_config']['exen_data_path']=str((a.dist_data if dataset=='dist' else a.ghl_data).resolve())
     else:
         config['global_config']['tpatch_data_root']=str(a.data_root.resolve())
+    if dataset == 'dist' and getattr(a, 'dist_selected_blocks', None) is not None:
+        config['data_config']['data_processor_params']['selected_blocks'] = a.dist_selected_blocks
     dp=config['data_config']['dataset_params']
     dp['known_future_exogenous_var_ids']='all' if a.mode=='FullExo' else []
     dp['use_exogenous']=a.mode!='NoExo'

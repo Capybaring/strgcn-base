@@ -58,7 +58,7 @@ def test_cpu_profile_reports_first_batch_only_and_preserves_training(tmp_path):
     path, _, _ = archive(tmp_path)
     c = yaml.safe_load((ROOT / 'config/ExEnGraphTransformer/processed/DIST.yaml').read_text())
     c['global_config']['exen_data_path'] = str(path)
-    c['data_config']['data_processor_params'].update(history_len=7, forecast_len=3,
+    c['data_config']['data_processor_params'].update(split_blocks=1, history_len=7, forecast_len=3,
         target_names=['Y'], max_windows_per_split=2)
     c['model_config']['model_params'].update(hid_dim=8, num_heads=2, n_layer=1, n_cross_layer=1)
     c['train_config']['trainer_params']['max_epoch_num'] = 1

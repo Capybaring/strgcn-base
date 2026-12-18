@@ -1,0 +1,494 @@
+{
+  "definition": "original valid masked observations per forecasting window and per variable, including observed zero; no interpolation, static copies not counted as original observations",
+  "datasets": {
+    "dist": {
+      "windows": {
+        "train": 5073,
+        "valid": 1734,
+        "test": 1724
+      },
+      "total_windows": 8531,
+      "variables": [
+        "FIC05.PV",
+        "FIC09.PV",
+        "FIC11.PV",
+        "LIC02.PV",
+        "LIC03.PV",
+        "LIC04.PV",
+        "LIC05.PV",
+        "LIC06.PV",
+        "LIC12.PV",
+        "FIC05.OP",
+        "FIC09.OP",
+        "FIC11.OP",
+        "LIC02.OP",
+        "LIC03.OP",
+        "LIC04.OP",
+        "LIC05.OP",
+        "LIC06.OP",
+        "LIC12.OP"
+      ],
+      "target_ids": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8
+      ],
+      "exogenous_ids": [
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17
+      ],
+      "target_names": [
+        "FIC05.PV",
+        "FIC09.PV",
+        "FIC11.PV",
+        "LIC02.PV",
+        "LIC03.PV",
+        "LIC04.PV",
+        "LIC05.PV",
+        "LIC06.PV",
+        "LIC12.PV"
+      ],
+      "exogenous_names": [
+        "FIC05.OP",
+        "FIC09.OP",
+        "FIC11.OP",
+        "LIC02.OP",
+        "LIC03.OP",
+        "LIC04.OP",
+        "LIC05.OP",
+        "LIC06.OP",
+        "LIC12.OP"
+      ],
+      "history": 600.0,
+      "forecast": 150.0,
+      "time_unit": "seconds",
+      "all": {
+        "history_total": 10546990,
+        "future_total": 2643760,
+        "history_per_window": 1236.3134450826399,
+        "future_per_window": 309.9003633806119,
+        "history_per_variable_per_window": 68.68408028236888,
+        "future_per_variable_per_window": 17.21668685447844
+      },
+      "endogenous": {
+        "history_total": 6326236,
+        "future_total": 1585495,
+        "history_per_window": 741.5585511663345,
+        "future_per_window": 185.85101394912672,
+        "history_per_variable_per_window": 82.39539457403717,
+        "future_per_variable_per_window": 20.65011266101408
+      },
+      "exogenous": {
+        "history_total": 4220754,
+        "future_total": 1058265,
+        "history_per_window": 494.75489391630526,
+        "future_per_window": 124.04934943148517,
+        "history_per_variable_per_window": 54.97276599070059,
+        "future_per_variable_per_window": 13.783261047942796
+      },
+      "actual_observed_timestamps_per_window": [
+        119.32587035517524,
+        29.893916305239713
+      ],
+      "observed_zero_count_by_window_part": [
+        0,
+        0
+      ],
+      "per_variable": [
+        {
+          "index": 0,
+          "name": "FIC05.PV",
+          "role": "target",
+          "history_mean": 81.68596881959911,
+          "future_mean": 20.4686437697808,
+          "history_total": 696863,
+          "future_total": 174618,
+          "zero_count": 0
+        },
+        {
+          "index": 1,
+          "name": "FIC09.PV",
+          "role": "target",
+          "history_mean": 80.39901535576134,
+          "future_mean": 20.1072558902825,
+          "history_total": 685884,
+          "future_total": 171535,
+          "zero_count": 0
+        },
+        {
+          "index": 2,
+          "name": "FIC11.PV",
+          "role": "target",
+          "history_mean": 82.20583753370062,
+          "future_mean": 20.642128707068338,
+          "history_total": 701298,
+          "future_total": 176098,
+          "zero_count": 0
+        },
+        {
+          "index": 3,
+          "name": "LIC02.PV",
+          "role": "target",
+          "history_mean": 81.34497714218732,
+          "future_mean": 20.37123432188489,
+          "history_total": 693954,
+          "future_total": 173787,
+          "zero_count": 0
+        },
+        {
+          "index": 4,
+          "name": "LIC03.PV",
+          "role": "target",
+          "history_mean": 83.53991325753135,
+          "future_mean": 20.915133044191773,
+          "history_total": 712679,
+          "future_total": 178427,
+          "zero_count": 0
+        },
+        {
+          "index": 5,
+          "name": "LIC04.PV",
+          "role": "target",
+          "history_mean": 82.47427030828742,
+          "future_mean": 20.697339116164578,
+          "history_total": 703588,
+          "future_total": 176569,
+          "zero_count": 0
+        },
+        {
+          "index": 6,
+          "name": "LIC05.PV",
+          "role": "target",
+          "history_mean": 87.54366428320243,
+          "future_mean": 21.925565584339466,
+          "history_total": 746835,
+          "future_total": 187047,
+          "zero_count": 0
+        },
+        {
+          "index": 7,
+          "name": "LIC06.PV",
+          "role": "target",
+          "history_mean": 78.99953112179111,
+          "future_mean": 19.81197983823702,
+          "history_total": 673945,
+          "future_total": 169016,
+          "zero_count": 0
+        },
+        {
+          "index": 8,
+          "name": "LIC12.PV",
+          "role": "target",
+          "history_mean": 83.36537334427382,
+          "future_mean": 20.911733677177352,
+          "history_total": 711190,
+          "future_total": 178398,
+          "zero_count": 0
+        },
+        {
+          "index": 9,
+          "name": "FIC05.OP",
+          "role": "exogenous",
+          "history_mean": 66.46114171843864,
+          "future_mean": 16.708709412730045,
+          "history_total": 566980,
+          "future_total": 142542,
+          "zero_count": 0
+        },
+        {
+          "index": 10,
+          "name": "FIC09.OP",
+          "role": "exogenous",
+          "history_mean": 50.46524440276638,
+          "future_mean": 12.610479427968585,
+          "history_total": 430519,
+          "future_total": 107580,
+          "zero_count": 0
+        },
+        {
+          "index": 11,
+          "name": "FIC11.OP",
+          "role": "exogenous",
+          "history_mean": 69.84691126479896,
+          "future_mean": 17.54307818544133,
+          "history_total": 595864,
+          "future_total": 149660,
+          "zero_count": 0
+        },
+        {
+          "index": 12,
+          "name": "LIC02.OP",
+          "role": "exogenous",
+          "history_mean": 87.8394092134568,
+          "future_mean": 22.00351658656664,
+          "history_total": 749358,
+          "future_total": 187712,
+          "zero_count": 0
+        },
+        {
+          "index": 13,
+          "name": "LIC03.OP",
+          "role": "exogenous",
+          "history_mean": 41.265150627124605,
+          "future_mean": 10.373109834720431,
+          "history_total": 352033,
+          "future_total": 88493,
+          "zero_count": 0
+        },
+        {
+          "index": 14,
+          "name": "LIC04.OP",
+          "role": "exogenous",
+          "history_mean": 37.12050169968351,
+          "future_mean": 9.319657718907514,
+          "history_total": 316675,
+          "future_total": 79506,
+          "zero_count": 0
+        },
+        {
+          "index": 15,
+          "name": "LIC05.OP",
+          "role": "exogenous",
+          "history_mean": 30.188489039971866,
+          "future_mean": 7.571210877974446,
+          "history_total": 257538,
+          "future_total": 64590,
+          "zero_count": 0
+        },
+        {
+          "index": 16,
+          "name": "LIC06.OP",
+          "role": "exogenous",
+          "history_mean": 32.06622904700504,
+          "future_mean": 7.989801898956746,
+          "history_total": 273557,
+          "future_total": 68161,
+          "zero_count": 0
+        },
+        {
+          "index": 17,
+          "name": "LIC12.OP",
+          "role": "exogenous",
+          "history_mean": 79.50181690305944,
+          "future_mean": 19.929785488219434,
+          "history_total": 678230,
+          "future_total": 170021,
+          "zero_count": 0
+        }
+      ],
+      "split_blocks": 10
+    },
+    "ghl": {
+      "windows": {
+        "train": 12000,
+        "valid": 4000,
+        "test": 4000
+      },
+      "total_windows": 20000,
+      "variables": [
+        "RT_level",
+        "RT_temperature.T",
+        "HT_temperature.T",
+        "HT_level",
+        "C_level",
+        "C_temperature.T",
+        "inj_valve_act",
+        "heater_act",
+        "out_valve_act",
+        "inv_valve_act",
+        "dir_valve_act"
+      ],
+      "target_ids": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "exogenous_ids": [
+        6,
+        7,
+        8,
+        9,
+        10
+      ],
+      "target_names": [
+        "RT_level",
+        "RT_temperature.T",
+        "HT_temperature.T",
+        "HT_level",
+        "C_level",
+        "C_temperature.T"
+      ],
+      "exogenous_names": [
+        "inj_valve_act",
+        "heater_act",
+        "out_valve_act",
+        "inv_valve_act",
+        "dir_valve_act"
+      ],
+      "history": 60.0,
+      "forecast": 15.0,
+      "time_unit": "seconds",
+      "all": {
+        "history_total": 13300232,
+        "future_total": 3324816,
+        "history_per_window": 665.0116,
+        "future_per_window": 166.2408,
+        "history_per_variable_per_window": 60.455600000000004,
+        "future_per_variable_per_window": 15.1128
+      },
+      "endogenous": {
+        "history_total": 7254672,
+        "future_total": 1813536,
+        "history_per_window": 362.7336,
+        "future_per_window": 90.6768,
+        "history_per_variable_per_window": 60.455600000000004,
+        "future_per_variable_per_window": 15.1128
+      },
+      "exogenous": {
+        "history_total": 6045560,
+        "future_total": 1511280,
+        "history_per_window": 302.278,
+        "future_per_window": 75.564,
+        "history_per_variable_per_window": 60.455600000000004,
+        "future_per_variable_per_window": 15.112799999999998
+      },
+      "actual_observed_timestamps_per_window": [
+        60.4556,
+        15.1128
+      ],
+      "observed_zero_count_by_window_part": [
+        5020358,
+        1254860
+      ],
+      "per_variable": [
+        {
+          "index": 0,
+          "name": "RT_level",
+          "role": "target",
+          "history_mean": 60.4556,
+          "future_mean": 15.1128,
+          "history_total": 1209112,
+          "future_total": 302256,
+          "zero_count": 0
+        },
+        {
+          "index": 1,
+          "name": "RT_temperature.T",
+          "role": "target",
+          "history_mean": 60.4556,
+          "future_mean": 15.1128,
+          "history_total": 1209112,
+          "future_total": 302256,
+          "zero_count": 0
+        },
+        {
+          "index": 2,
+          "name": "HT_temperature.T",
+          "role": "target",
+          "history_mean": 60.4556,
+          "future_mean": 15.1128,
+          "history_total": 1209112,
+          "future_total": 302256,
+          "zero_count": 0
+        },
+        {
+          "index": 3,
+          "name": "HT_level",
+          "role": "target",
+          "history_mean": 60.4556,
+          "future_mean": 15.1128,
+          "history_total": 1209112,
+          "future_total": 302256,
+          "zero_count": 0
+        },
+        {
+          "index": 4,
+          "name": "C_level",
+          "role": "target",
+          "history_mean": 60.4556,
+          "future_mean": 15.1128,
+          "history_total": 1209112,
+          "future_total": 302256,
+          "zero_count": 0
+        },
+        {
+          "index": 5,
+          "name": "C_temperature.T",
+          "role": "target",
+          "history_mean": 60.4556,
+          "future_mean": 15.1128,
+          "history_total": 1209112,
+          "future_total": 302256,
+          "zero_count": 0
+        },
+        {
+          "index": 6,
+          "name": "inj_valve_act",
+          "role": "exogenous",
+          "history_mean": 60.4556,
+          "future_mean": 15.1128,
+          "history_total": 1209112,
+          "future_total": 302256,
+          "zero_count": 1340232
+        },
+        {
+          "index": 7,
+          "name": "heater_act",
+          "role": "exogenous",
+          "history_mean": 60.4556,
+          "future_mean": 15.1128,
+          "history_total": 1209112,
+          "future_total": 302256,
+          "zero_count": 551252
+        },
+        {
+          "index": 8,
+          "name": "out_valve_act",
+          "role": "exogenous",
+          "history_mean": 60.4556,
+          "future_mean": 15.1128,
+          "history_total": 1209112,
+          "future_total": 302256,
+          "zero_count": 1460944
+        },
+        {
+          "index": 9,
+          "name": "inv_valve_act",
+          "role": "exogenous",
+          "history_mean": 60.4556,
+          "future_mean": 15.1128,
+          "history_total": 1209112,
+          "future_total": 302256,
+          "zero_count": 1459550
+        },
+        {
+          "index": 10,
+          "name": "dir_valve_act",
+          "role": "exogenous",
+          "history_mean": 60.4556,
+          "future_mean": 15.1128,
+          "history_total": 1209112,
+          "future_total": 302256,
+          "zero_count": 1463240
+        }
+      ],
+      "split_blocks": 10
+    }
+  }
+}

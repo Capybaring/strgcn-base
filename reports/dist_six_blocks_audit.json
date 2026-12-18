@@ -1,0 +1,289 @@
+{
+  "windows": {
+    "train": 3117,
+    "valid": 1133,
+    "test": 966
+  },
+  "total_windows": 5216,
+  "variables": [
+    "FIC05.PV",
+    "FIC09.PV",
+    "FIC11.PV",
+    "LIC02.PV",
+    "LIC03.PV",
+    "LIC04.PV",
+    "LIC05.PV",
+    "LIC06.PV",
+    "LIC12.PV",
+    "FIC05.OP",
+    "FIC09.OP",
+    "FIC11.OP",
+    "LIC02.OP",
+    "LIC03.OP",
+    "LIC04.OP",
+    "LIC05.OP",
+    "LIC06.OP",
+    "LIC12.OP"
+  ],
+  "target_ids": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8
+  ],
+  "exogenous_ids": [
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17
+  ],
+  "target_names": [
+    "FIC05.PV",
+    "FIC09.PV",
+    "FIC11.PV",
+    "LIC02.PV",
+    "LIC03.PV",
+    "LIC04.PV",
+    "LIC05.PV",
+    "LIC06.PV",
+    "LIC12.PV"
+  ],
+  "exogenous_names": [
+    "FIC05.OP",
+    "FIC09.OP",
+    "FIC11.OP",
+    "LIC02.OP",
+    "LIC03.OP",
+    "LIC04.OP",
+    "LIC05.OP",
+    "LIC06.OP",
+    "LIC12.OP"
+  ],
+  "history": 600.0,
+  "forecast": 150.0,
+  "time_unit": "seconds",
+  "all": {
+    "history_total": 6241373,
+    "future_total": 1561111,
+    "history_per_window": 1196.5822469325153,
+    "future_per_window": 299.2927530674847,
+    "history_per_variable_per_window": 66.47679149625085,
+    "future_per_variable_per_window": 16.627375170415817
+  },
+  "endogenous": {
+    "history_total": 3809710,
+    "future_total": 952511,
+    "history_per_window": 730.3891871165645,
+    "future_per_window": 182.61330521472394,
+    "history_per_variable_per_window": 81.15435412406272,
+    "future_per_variable_per_window": 20.290367246080436
+  },
+  "exogenous": {
+    "history_total": 2431663,
+    "future_total": 608600,
+    "history_per_window": 466.1930598159509,
+    "future_per_window": 116.67944785276073,
+    "history_per_variable_per_window": 51.79922886843899,
+    "future_per_variable_per_window": 12.964383094751192
+  },
+  "actual_observed_timestamps_per_window": [
+    119.39877300613497,
+    29.875958588957054
+  ],
+  "observed_zero_count_by_window_part": [
+    0,
+    0
+  ],
+  "per_variable": [
+    {
+      "index": 0,
+      "name": "FIC05.PV",
+      "role": "target",
+      "history_mean": 80.39378834355828,
+      "future_mean": 20.092791411042946,
+      "history_total": 419334,
+      "future_total": 104804,
+      "zero_count": 0
+    },
+    {
+      "index": 1,
+      "name": "FIC09.PV",
+      "role": "target",
+      "history_mean": 78.97143404907976,
+      "future_mean": 19.688650306748468,
+      "history_total": 411915,
+      "future_total": 102696,
+      "zero_count": 0
+    },
+    {
+      "index": 2,
+      "name": "FIC11.PV",
+      "role": "target",
+      "history_mean": 80.97526840490798,
+      "future_mean": 20.282208588957054,
+      "history_total": 422367,
+      "future_total": 105792,
+      "zero_count": 0
+    },
+    {
+      "index": 3,
+      "name": "LIC02.PV",
+      "role": "target",
+      "history_mean": 80.03067484662577,
+      "future_mean": 19.99271472392638,
+      "history_total": 417440,
+      "future_total": 104282,
+      "zero_count": 0
+    },
+    {
+      "index": 4,
+      "name": "LIC03.PV",
+      "role": "target",
+      "history_mean": 82.03431748466258,
+      "future_mean": 20.480253067484664,
+      "history_total": 427891,
+      "future_total": 106825,
+      "zero_count": 0
+    },
+    {
+      "index": 5,
+      "name": "LIC04.PV",
+      "role": "target",
+      "history_mean": 81.33301380368098,
+      "future_mean": 20.33819018404908,
+      "history_total": 424233,
+      "future_total": 106084,
+      "zero_count": 0
+    },
+    {
+      "index": 6,
+      "name": "LIC05.PV",
+      "role": "target",
+      "history_mean": 86.89129601226993,
+      "future_mean": 21.68366564417178,
+      "history_total": 453225,
+      "future_total": 113102,
+      "zero_count": 0
+    },
+    {
+      "index": 7,
+      "name": "LIC06.PV",
+      "role": "target",
+      "history_mean": 77.5034509202454,
+      "future_mean": 19.425805214723926,
+      "history_total": 404258,
+      "future_total": 101325,
+      "zero_count": 0
+    },
+    {
+      "index": 8,
+      "name": "LIC12.PV",
+      "role": "target",
+      "history_mean": 82.25594325153374,
+      "future_mean": 20.62902607361963,
+      "history_total": 429047,
+      "future_total": 107601,
+      "zero_count": 0
+    },
+    {
+      "index": 9,
+      "name": "FIC05.OP",
+      "role": "exogenous",
+      "history_mean": 61.97756901840491,
+      "future_mean": 15.563075153374234,
+      "history_total": 323275,
+      "future_total": 81177,
+      "zero_count": 0
+    },
+    {
+      "index": 10,
+      "name": "FIC09.OP",
+      "role": "exogenous",
+      "history_mean": 50.91449386503067,
+      "future_mean": 12.698811349693251,
+      "history_total": 265570,
+      "future_total": 66237,
+      "zero_count": 0
+    },
+    {
+      "index": 11,
+      "name": "FIC11.OP",
+      "role": "exogenous",
+      "history_mean": 62.66756134969325,
+      "future_mean": 15.715490797546012,
+      "history_total": 326874,
+      "future_total": 81972,
+      "zero_count": 0
+    },
+    {
+      "index": 12,
+      "name": "LIC02.OP",
+      "role": "exogenous",
+      "history_mean": 86.77032208588957,
+      "future_mean": 21.665069018404907,
+      "history_total": 452594,
+      "future_total": 113005,
+      "zero_count": 0
+    },
+    {
+      "index": 13,
+      "name": "LIC03.OP",
+      "role": "exogenous",
+      "history_mean": 36.451111963190186,
+      "future_mean": 9.146280674846626,
+      "history_total": 190129,
+      "future_total": 47707,
+      "zero_count": 0
+    },
+    {
+      "index": 14,
+      "name": "LIC04.OP",
+      "role": "exogenous",
+      "history_mean": 32.8021472392638,
+      "future_mean": 8.223351226993865,
+      "history_total": 171096,
+      "future_total": 42893,
+      "zero_count": 0
+    },
+    {
+      "index": 15,
+      "name": "LIC05.OP",
+      "role": "exogenous",
+      "history_mean": 27.838765337423315,
+      "future_mean": 6.9375,
+      "history_total": 145207,
+      "future_total": 36186,
+      "zero_count": 0
+    },
+    {
+      "index": 16,
+      "name": "LIC06.OP",
+      "role": "exogenous",
+      "history_mean": 29.369056748466257,
+      "future_mean": 7.3364647239263805,
+      "history_total": 153189,
+      "future_total": 38267,
+      "zero_count": 0
+    },
+    {
+      "index": 17,
+      "name": "LIC12.OP",
+      "role": "exogenous",
+      "history_mean": 77.40203220858896,
+      "future_mean": 19.39340490797546,
+      "history_total": 403729,
+      "future_total": 101156,
+      "zero_count": 0
+    }
+  ]
+}

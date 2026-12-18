@@ -49,7 +49,7 @@ python main.py \
   --model_save_dir_path model_states/exen_BE \
   --result_save_dir_path results/exen_BE
 
-# DIST：历史 2 小时，预测 30 分钟
+# DIST：历史 10 分钟，预测 2 分 30 秒
 python main.py \
   --config_path config/ExEn/processed/DIST.yaml \
   --model_save_dir_path model_states/exen_DIST \
@@ -83,7 +83,7 @@ NaN/Inf 也视为缺失；已有 mask=False 的位置始终缺失。
 直接读取 `time / values / mask / names`，时间单位是秒；变量 ID 是 `names` 中的列索引，保留顺序和名称中的空格。
 
 - 从第一个时间戳开始，构造时长为“历史+预测”的完整、不重叠窗口。
-- 按候选窗口的时间顺序分配 60%/20%/20% 为训练/验证/测试，再跳过无历史或无有效未来目标的窗口。三个分区不共享窗口时间。
+- DIST 与 GHL 按时间分成 10 块，其他配置默认 1 块。每块按候选窗口的时间顺序分配 60%/20%/20% 为训练/验证/测试，再跳过无历史或无有效未来目标的窗口。三个分区不共享窗口时间。
 - 丢弃最后不完整窗口；不推测最后时间戳之后的数据覆盖范围。
 - 查询目标只在有效、非零的未来内生位置计算损失；历史和未来外生值按可用性处理。
 - MinMax 统计仅使用训练窗口的非零有效观测，包括训练窗口的监督值；验证和测试不参与拟合。
@@ -98,7 +98,7 @@ NaN/Inf 也视为缺失；已有 mask=False 的位置始终缺失。
 | Sdwpfm1、Sdwpfm2 | 84 小时（168 个半小时） | 12 小时（24 个半小时） | Patv |
 | Sdwpfh1、Sdwpfh2 | 168 小时 | 24 小时 | Patv |
 | Colbun、Rapel | 60 天 | 10 天 | Water_Level_daily_avg |
-| DIST | 2 小时 | 30 分钟 | 9 个 PV |
+| DIST | 10 分钟 | 2 分 30 秒 | 9 个 PV |
 
 各配置沿用此前参考实验的短窗口时长。不是滑动一步预测协议；如需与其他实验比较，须统一窗口、切分、零值规则和误差空间。
 YAML 中时长可以写秒数或 `168h`、`60d` 等带单位字符串。

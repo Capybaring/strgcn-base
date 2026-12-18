@@ -14,8 +14,8 @@ data_config:
     pin_memory: false
     drop_last: false
   data_processor_params:
-    history_len: 1800
-    forecast_len: 600
+    history_len: 600
+    forecast_len: 150
     target_names:
     - FIC05.PV
     - FIC09.PV
@@ -26,6 +26,7 @@ data_config:
     - LIC05.PV
     - LIC06.PV
     - LIC12.PV
+    split_blocks: 10
     split_ratios:
     - 0.6
     - 0.2
@@ -39,7 +40,7 @@ model_config:
     node_dim: 16
     n_layer: 4
     # 225 seconds / 2400 seconds; 8 historical rolling windows.
-    rolling_window_size: 0.09375
+    rolling_window_size: 0.1
     dropout: 0.3
     use_norm: true
     time_embedding_type: rbf

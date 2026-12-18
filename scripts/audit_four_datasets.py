@@ -76,7 +76,11 @@ def main():
             g['exen_data_path']=str(a.dist_data if name=='dist' else a.ghl_data)
             params=yaml.safe_load(source_config('TPatchQueryFusion',name).read_text())['data_config']['data_processor_params']
             proc=ExEnProcessedProcessor(g,**params)
-        data=proc.process(); item=audit(data); result['datasets'][name]=item
+        data = proc.process()
+        item = audit(data)
+        if isinstance(proc, ExEnProcessedProcessor):
+            item['split_blocks'] = proc.split_blocks
+        result['datasets'][name] = item
         print(name, 'windows',item['windows'],'all',item['all'],'Y',item['endogenous'],'X',item['exogenous'], 'zeros',item['observed_zero_count_by_window_part'], flush=True)
         del data,proc;gc.collect()
     a.output.parent.mkdir(parents=True,exist_ok=True)

@@ -1,8 +1,9 @@
 data_config:
   data_processor_name: ExEnProcessedProcessor
   data_processor_params:
-    forecast_len: 600
-    history_len: 1800
+    forecast_len: 150
+    history_len: 600
+    split_blocks: 10
     split_ratios:
     - 0.6
     - 0.2

@@ -122,7 +122,7 @@ def test_three_models_train_checkpoint_and_metrics(tmp_path,record):
         np.savez(data,time=t,values=np.column_stack([np.sin(t)+3,np.cos(t)+4,t+1]).astype('float32'),
                  mask=np.ones((201,3),dtype=bool),names=['Y','X','Y2'])
         c = yaml.safe_load((ROOT/'config/TPatchQueryFusion/processed/DIST.yaml').read_text())
-        c['data_config']['data_processor_params'].update(history_len=12,forecast_len=4,target_names=['Y2','Y'])
+        c['data_config']['data_processor_params'].update(split_blocks=1, history_len=12,forecast_len=4,target_names=['Y2','Y'])
         config = tmp_path/'config.yaml';config.write_text(yaml.safe_dump(c))
         extra = ['--data',str(data)]
     out = tmp_path/'run'

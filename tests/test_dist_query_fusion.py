@@ -28,7 +28,7 @@ def archive(path):
     )
     names = config["data_config"]["data_processor_params"]["target_names"]
     names = names + [n.replace(".PV", ".OP") for n in names]
-    t = np.arange(0, 90001, 300, dtype=float)
+    t = np.arange(0, 90001, 50, dtype=float)
     x = (
         2 + np.sin(t[:, None] / 700 + np.arange(18)[None, :]) + t[:, None] / 90000
     ).astype("float32")
@@ -87,7 +87,7 @@ def test_dist_methods_backward_and_label_isolation(tmp_path, backbone, method):
         assert not torch.isin(b["batch_var_idx"][b["batch_pred_mask"].bool()],
                               torch.tensor(ds.packet["exogenous_ids"])).any()
     assert "batch_train_mask" not in b
-    assert ds.npatch == 30
+    assert ds.npatch == 10
     assert b["batch_timestamp"].max() <= 1
     pred.square().mean().backward()
     assert all(
@@ -145,7 +145,7 @@ def test_dist_cli_all_methods_and_equal_metric_targets(tmp_path):
                 p["normalization"]
                 == "MinMax_on_training_windows_only_no_validation_or_test"
             )
-            assert p["history_seconds"] == 1800 and p["forecast_seconds"] == 600
+            assert p["history_seconds"] == 600 and p["forecast_seconds"] == 150
             mask = np.load(result / "test_y_mask.npy").astype(bool)
             ids = np.load(result / "test_var_idx.npy")[mask]
             truth = np.load(result / "test_y_true.npy")[mask]

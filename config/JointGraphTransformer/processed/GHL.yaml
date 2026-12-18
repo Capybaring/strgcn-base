@@ -14,8 +14,8 @@ data_config:
     pin_memory: false
     drop_last: false
   data_processor_params:
-    history_len: 300
-    forecast_len: 100
+    history_len: 60
+    forecast_len: 15
     target_names:
     - RT_level
     - RT_temperature.T
@@ -23,6 +23,7 @@ data_config:
     - HT_level
     - C_level
     - C_temperature.T
+    split_blocks: 10
     split_ratios:
     - 0.6
     - 0.2

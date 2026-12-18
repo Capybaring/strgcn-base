@@ -21,7 +21,7 @@ def parser():
     p.add_argument('--seed', type=int, default=3407)
     p.add_argument('--batch-size', type=int, help='Only override batch size when explicitly supplied')
     p.add_argument('--epochs', type=int, help='Otherwise retain source config epochs')
-    p.add_argument('--seq-len', type=int, help='Override protocol grid; medical hourly, DIST minutely, GHL secondly')
+    p.add_argument('--seq-len', type=int, help='Override protocol grid; medical hourly, DIST every 15 seconds, GHL every second')
     p.add_argument('--interpolation', choices=['locf','linear'], default=None,
                    help='Regular-grid input filling: causal LOCF or window-local linear interpolation')
     p.add_argument('--grid-cache', action=argparse.BooleanOptionalAction, default=True,
@@ -46,7 +46,7 @@ def default_seq_len(config):
         name = Path(config['global_config'].get('exen_data_path', '')).stem.upper()
         if name in ('DIST', 'GHL'):
             from utils.parse_duration_to_seconds import parse_duration_to_seconds
-            return int(parse_duration_to_seconds(d['history_len']) / (60 if name=='DIST' else 1))
+            return int(parse_duration_to_seconds(d['history_len']) / (15 if name=='DIST' else 1))
     return 96
 
 

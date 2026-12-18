@@ -588,7 +588,9 @@ def main(args):
                 protocol.update(dataset=global_args['dataset_name'],
                     history_seconds=packet['history_seconds'],
                     forecast_seconds=packet['duration_seconds'] - packet['history_seconds'],
-                    windowing='chronological_nonoverlapping_history_plus_forecast_windows')
+                    windowing=('blocked_train_valid_test_nonoverlapping_windows'
+                               if global_args['exen_processed_summary']['train'].get('split_blocks', 1) > 1
+                               else 'chronological_nonoverlapping_history_plus_forecast_windows'))
             with open(os.path.join(result_save_dir_path, 'evaluation_protocol.json'), 'w') as f:
                 json.dump(protocol, f, indent=2, ensure_ascii=False, allow_nan=False)
             with open(os.path.join(result_save_dir_path, 'metrics.json'), 'w') as f:

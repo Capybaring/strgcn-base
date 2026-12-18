@@ -4,7 +4,7 @@
 
 四个不规则外生数据集统一协议（PhysioNet、MIMIC、DIST、GHL）：
 `python scripts/run_four_datasets.py --data-root /path/to/tpatch-data --device cuda:2 --jobs 1`。
-默认六个 baseline、五个 seed（2024–2028）、120 次训练；GHL 为6个 PV+5个 OP，真实零值保留，MIMIC 12→36小时并恢复全部96个变量；DIST 30→10分钟，GHL 300→100秒，插值粒度分别为1分钟、1秒。详见 [数据协议与 GHL 准备](docs/FOUR_DATASET_PROTOCOL_zh.md)。
+默认六个 baseline、五个 seed（2024–2028）、120 次训练；GHL 为6个 PV+5个 OP，真实零值保留，MIMIC 12→36小时并恢复全部96个变量；DIST 和 GHL 默认使用 10 个时间块，块内按训练、验证、测试顺序划分为 60%/20%/20%。DIST 600→150秒，GHL 60→15秒，规则网格间隔分别为15秒、1秒。详见 [数据协议与 GHL 准备](docs/FOUR_DATASET_PROTOCOL_zh.md)。
 
 
 变量优先、节点提取的三路分层门控均值 MPGNN，MIMIC 12→36：

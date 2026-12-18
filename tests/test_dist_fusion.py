@@ -73,7 +73,7 @@ def test_dist_cli_metrics_and_chronological_exports(tmp_path, model, mode):
     path, _, data = archive(tmp_path)
     c = yaml.safe_load((ROOT / f'config/{model}/processed/DIST.yaml').read_text())
     c['global_config']['exen_data_path'] = str(path)
-    c['data_config']['data_processor_params'].update(history_len=7, forecast_len=3,
+    c['data_config']['data_processor_params'].update(split_blocks=1, history_len=7, forecast_len=3,
         target_names=['Y', 'X1'], max_windows_per_split=2)
     if model == 'ExEnGraphTransformer':
         c['model_config']['model_params'].update(hid_dim=8, n_layer=1, n_cross_layer=1, num_heads=1)

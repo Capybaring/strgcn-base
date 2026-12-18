@@ -135,7 +135,7 @@ def test_cli_none_resolves_zero_variable_depth(tmp_path):
     path, _, _ = archive(tmp_path)
     c = yaml.safe_load((ROOT/'config/ExEnGraphTransformer/processed/DIST.yaml').read_text())
     c['global_config']['exen_data_path'] = str(path)
-    c['data_config']['data_processor_params'].update(history_len=7, forecast_len=3,
+    c['data_config']['data_processor_params'].update(split_blocks=1, history_len=7, forecast_len=3,
         target_names=['Y'], max_windows_per_split=1)
     c['train_config']['trainer_params']['max_epoch_num'] = 1
     config = tmp_path/'config.yaml'; config.write_text(yaml.safe_dump(c))

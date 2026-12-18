@@ -41,12 +41,12 @@ def test_mimic_complete_roles_and_default_window(tmp_path):
     assert float(b['batch_backbone_regular_position'][b['batch_pred_mask'].bool()].max())==pytest.approx(36.)
 
 
-@pytest.mark.parametrize('dataset,history,future',[('physionet',24,25),('mimic',12,37),('dist',30,11),('ghl',300,101)])
+@pytest.mark.parametrize('dataset,history,future',[('physionet',24,25),('mimic',12,37),('dist',40,11),('ghl',60,16)])
 def test_protocol_grid(dataset,history,future):
     suffix=f'processed/{dataset.upper()}' if dataset in ('dist','ghl') else f'tpatch/{dataset}'
     config=yaml.safe_load((ROOT/'config/TPatchQueryFusion'/f'{suffix}.yaml').read_text())
     assert default_seq_len(config)==history==GRID[dataset]
-    h,f={'physionet':(24,24),'mimic':(12,36),'dist':(1800,600),'ghl':(300,100)}[dataset]
+    h,f={'physionet':(24,24),'mimic':(12,36),'dist':(600,150),'ghl':(60,15)}[dataset]
     packet=dict(names=['Y','X'],target_ids=[0],exogenous_ids=[1], history_seconds=h,duration_seconds=h+f,windows=[(0,1,2,0.)], time=np.array([0.,h]), values=np.ones((2,2)),mask=np.ones((2,2),dtype=bool))
     g={};ds=RegularGridDataset(packet,type='train',global_args=g,seq_len=history)
     assert ds.pred_len==future
@@ -77,7 +77,7 @@ def test_five_seed_summary_preserves_missing_and_sample_std(tmp_path):
     assert rows[-1]['status'] == 'failed'
 
 
-@pytest.mark.parametrize('name,history,forecast,patch', [('DIST',1800,600,60), ('GHL',300,100,5)])
+@pytest.mark.parametrize('name,history,forecast,patch', [('DIST',600,150,60), ('GHL',60,15,5)])
 def test_all_industrial_model_configs_share_window_protocol(name,history,forecast,patch):
     paths=list((ROOT/'config').glob(f'*/processed/{name}.yaml'))
     assert paths
@@ -87,5 +87,81 @@ def test_all_industrial_model_configs_share_window_protocol(name,history,forecas
         assert (params['history_len'],params['forecast_len']) == (history,forecast), p
         if 'patch_size' in d['dataset_params']:
             assert d['dataset_params']['patch_size'] == patch, p
+        assert params['split_blocks'] == 10, p
         assert params.get('zero_as_missing',False) is False
         assert config['train_config']['batch_size'] == 1, p
+
+
+def test_blocked_split_preserves_time_gaps_and_train_only_scaling(tmp_path):
+    from utils.scaler import ExEnProcessedMinMaxScaler
+
+    # 51 candidate windows: nine blocks of five, then a block of six.
+    t = np.arange(103, dtype=float) + 7
+    values = np.ones((len(t), 2))
+    mask = np.ones_like(values, dtype=bool)
+    mask[3, 0] = False  # missing label in train; no later window should shift
+    values[7, 0] = 999  # first validation label
+    values[95, 0] = 12  # last block's final training label
+    path = tmp_path/'industrial.npz'
+    np.savez(path, time=t, values=values, mask=mask, names=['Y','X'])
+    g = {'exen_data_path': str(path)}
+    args = dict(history_len=1, forecast_len=1, target_names=['Y'], split_blocks=10)
+    packets = ExEnProcessedProcessor(g, **args).process()
+    indices = {s: [int((w[3]-7)/2) for w in packets[s+'_data']['windows']]
+               for s in ('train', 'valid', 'test')}
+    assert indices['valid'] == list(range(3, 50, 5))
+    assert indices['test'] == list(range(4, 50, 5)) + [50]
+    assert indices['train'] == sorted(set(range(51)) - {1} - set(indices['valid'] + indices['test']))
+    assert g['exen_processed_summary']['test']['candidate_intervals_seconds'][-1] == [105, 109]
+    scaler = ExEnProcessedMinMaxScaler()
+    scaler.fit(packets['seen_data'])
+    assert scaler.ranges[0] == 11
+    small = ExEnProcessedProcessor(g, max_windows_per_split=4, **args).process()
+    assert len(small['train_data']['windows']) == 4
+    assert small['test_data']['windows'] == packets['test_data']['windows'][:4]
+
+
+def test_selected_blocks_keep_original_partition_and_exclude_other_extrema(tmp_path):
+    from utils.scaler import ExEnProcessedMinMaxScaler
+    t = np.arange(201, dtype=float)
+    values = np.ones((201, 2)); values[123, 0] = 12; values[83, 0] = 999
+    path = tmp_path/'subset.npz'
+    np.savez(path, time=t, values=values, mask=np.ones_like(values), names=['Y','X'])
+    g = {'exen_data_path': str(path)}
+    args = dict(history_len=1, forecast_len=1, target_names=['Y'], split_blocks=10)
+    full = ExEnProcessedProcessor(g, **args).process()
+    subset = ExEnProcessedProcessor(g, selected_blocks=[0, 2, 6, 9], **args).process()
+    for split in ('train','valid','test'):
+        expected = [w for w in full[split+'_data']['windows'] if int(w[3]//20) in [0,2,6,9]]
+        assert subset[split+'_data']['windows'] == expected
+    scaler = ExEnProcessedMinMaxScaler(); scaler.fit(subset['train_data'])
+    assert scaler.ranges[0] == 11
+    for bad in [[], [1,1], [-1], [10], [True]]:
+        with pytest.raises(ValueError, match='selected_blocks'):
+            ExEnProcessedProcessor(g, selected_blocks=bad, **args)
+
+
+def test_dist_subset_paired_five_seed_entry(tmp_path):
+    import subprocess
+    result = subprocess.run([sys.executable, 'scripts/run_dist_subset_exogenous.py',
+                             '--plan-only', '--output', str(tmp_path/'plan')],
+                            cwd=ROOT, capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stdout + result.stderr
+    configs = sorted((tmp_path/'plan').glob('*/seed_*/dist/TemporalTripleMPGNN/config.yaml'))
+    assert len(configs) == 10
+    by_seed = {}
+    for path in configs:
+        config = yaml.safe_load(path.read_text())
+        dp = config['data_config']['data_processor_params']
+        assert dp['selected_blocks'] == [0,2,4,5,7,9] and dp['split_blocks'] == 10
+        mode = path.relative_to(tmp_path/'plan').parts[0]
+        inputs = config['data_config']['dataset_params']
+        assert inputs['use_exogenous'] == (mode == 'FullExo')
+        assert inputs['known_future_exogenous_var_ids'] == ('all' if mode == 'FullExo' else [])
+        params = config['model_config']['model_params']
+        assert params['within_aggregation'] == params['fusion_aggregation'] == 'hierarchical_mean'
+        assert params['include_future_x'] == (mode == 'FullExo')
+        assert config['train_config']['batch_size'] == 32
+        by_seed.setdefault(config['train_config']['random_seed'], []).append(dp)
+    assert sorted(by_seed) == [2024,2025,2026,2027,2028]
+    assert all(pair[0] == pair[1] for pair in by_seed.values())
