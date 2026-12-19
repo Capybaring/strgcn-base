@@ -27,3 +27,5 @@ __all__ = [
     "ExEnPredictionDataset",
     "ITSClassificationDataset"
 ]
+
+from .PreparedLinearDataset import PreparedLinearDataset

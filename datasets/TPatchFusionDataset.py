@@ -49,6 +49,29 @@ class TPatchFusionDataset(TPatchRecordDataset):
         origin = start / self.packet['time_scale'] if self.packet['preserve_record_time'] else 0.
         return sample, torch.tensor(origin, dtype=torch.float64)
 
+    def align_future_x(self, out, b, q):
+        value = out['batch_value'][b]
+        time = out['batch_timestamp'][b]
+        ids = out['batch_var_idx'][b]
+        valid = out['batch_pad_mask'][b].bool()
+        role = out['batch_node_type'][b]
+        xq = value.new_zeros(len(q), len(self.exogenous_var_ids))
+        for column, vid in enumerate(sorted(self.exogenous_var_ids)):
+            if not self.use_exogenous or vid not in self.known_future_exogenous_var_ids:
+                continue
+            take = valid & (ids == vid) & ((role == 0) | (role == 2))
+            t, v = time[take], value[take]
+            if not len(t):
+                continue
+            if self.future_alignment == 'linear':
+                xq[:, column] = linear_align(t, v, q)
+                continue
+            order = torch.argsort(t, stable=True); t, v = t[order], v[order]
+            previous = torch.searchsorted(t.contiguous(), q.contiguous(), right=True) - 1
+            available = previous >= 0
+            xq[available, column] = v[previous[available]]
+        return xq
+
     def long_collate_fn(self, batch):
         out = super().long_collate_fn(batch)
         B, width = out['batch_value'].shape
@@ -86,27 +109,13 @@ class TPatchFusionDataset(TPatchRecordDataset):
             within = torch.arange(len(order)) - torch.repeat_interleave(start, count)
             max_length = max(max_length, int(count.max()))
             groups.append((patch[order], within, j[order], v[order], t[order]))
-            xq = value.new_zeros(len(q), len(self.exogenous_var_ids))
-            for column, vid in enumerate(sorted(self.exogenous_var_ids)):
-                if not self.use_exogenous or vid not in self.known_future_exogenous_var_ids:
-                    continue
-                take = valid & (ids == vid) & ((role == 0) | (role == 2))
-                t, v = time[take], value[take]
-                if not len(t):
-                    continue
-                if self.future_alignment == 'linear':
-                    xq[:, column] = linear_align(t, v, q)
-                    continue
-                order = torch.argsort(t, stable=True); t, v = t[order], v[order]
-                previous = torch.searchsorted(t.contiguous(), q.contiguous(), right=True) - 1
-                available = previous >= 0
-                xq[available, column] = v[previous[available]]
+            xq = self.align_future_x(out, b, q)
             future_vectors.append(xq)
         Q = max(map(len, queries))
         values = torch.zeros(B, M, max_length, N)
         times, mask = torch.zeros_like(values), torch.zeros_like(values)
         qt = torch.zeros(B, Q)
-        fx = torch.zeros(B, Q, len(self.exogenous_var_ids))
+        fx = torch.zeros(B, Q, len(self.global_args['fusion_exogenous_ids']))
         query_slot = torch.zeros(B, width, dtype=torch.long)
         for b, (patch, within, variable, v, t) in enumerate(groups):
             values[b, patch, within, variable] = v

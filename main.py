@@ -406,14 +406,19 @@ def main(args):
         # save y_pred, y_true to self.result_save_dir/y_pred.npy, y_true.npy
         np.save(os.path.join(result_save_dir_path, "test_y_pred.npy"), y_pred)
         np.save(os.path.join(result_save_dir_path, "test_y_true.npy"), y_true)
-        if data_config["dataset_name"] == "RegularGridDataset" or model_config["model_name"] in ("ExEn", "STRGCNDirect", "ExEnAligned", "ExEnGraphTransformer", "JointGraphTransformer", "DecayMPGNN", "CausalGraphMPGNN", "TripleMPGNN", "TTCNMPGNN", "TemporalAttentionMPGNN", "TemporalTripleMPGNN", "TemporalJointMPGNN", "TPatchGNNFusion", "HiPatchFusion", "TPatchQueryFusion", "HiPatchQueryFusion", "MTANQueryFusion"):
+        if data_config["dataset_name"] in ("RegularGridDataset", "PreparedLinearDataset") or model_config["model_name"] in ("ExEn", "STRGCNDirect", "ExEnAligned", "ExEnGraphTransformer", "JointGraphTransformer", "DecayMPGNN", "CausalGraphMPGNN", "TripleMPGNN", "TTCNMPGNN", "TemporalAttentionMPGNN", "TemporalTripleMPGNN", "TemporalJointMPGNN", "TPatchGNNFusion", "HiPatchFusion", "TPatchQueryFusion", "HiPatchQueryFusion", "MTANQueryFusion"):
             np.save(os.path.join(result_save_dir_path, "test_y_mask.npy"), trainer.last_eval_mask)
             np.save(os.path.join(result_save_dir_path, "test_var_idx.npy"), trainer.last_eval_var_idx)
         if evaluation_scaler is not None:
             np.save(os.path.join(result_save_dir_path, "test_window_id.npy"), trainer.last_eval_window_id)
             packet = test_dataset.packet
             is_record = packet.get('kind') == 'tpatch_records'
-            if is_record:
+            if packet.get('kind') == 'prepared_linear':
+                np.save(os.path.join(result_save_dir_path, 'test_window_start_native.npy'),
+                        packet['arrays']['sample_start'][:len(test_dataset)])
+                np.save(os.path.join(result_save_dir_path, 'test_record_id.npy'),
+                        packet['arrays']['sample_record_id'][:len(test_dataset)])
+            elif is_record:
                 np.save(os.path.join(result_save_dir_path, 'test_window_start_native.npy'),
                         np.asarray([w[4] for w in packet['windows']]))
                 np.save(os.path.join(result_save_dir_path, 'test_record_id.npy'),
@@ -506,7 +511,12 @@ def main(args):
             evaluation_target_ids = trainer.last_eval_summary['target_ids']
             is_record = packet.get('kind') == 'tpatch_records'
             np.save(os.path.join(result_save_dir_path, 'test_window_id.npy'), trainer.last_eval_window_id)
-            if is_record:
+            if packet.get('kind') == 'prepared_linear':
+                np.save(os.path.join(result_save_dir_path, 'test_window_start_native.npy'),
+                        packet['arrays']['sample_start'][:len(test_dataset)])
+                np.save(os.path.join(result_save_dir_path, 'test_record_id.npy'),
+                        packet['arrays']['sample_record_id'][:len(test_dataset)])
+            elif is_record:
                 np.save(os.path.join(result_save_dir_path, 'test_window_start_native.npy'),
                         np.asarray([w[4] for w in packet['windows']]))
                 np.save(os.path.join(result_save_dir_path, 'test_record_id.npy'),
@@ -591,6 +601,22 @@ def main(args):
                     windowing=('blocked_train_valid_test_nonoverlapping_windows'
                                if global_args['exen_processed_summary']['train'].get('split_blocks', 1) > 1
                                else 'chronological_nonoverlapping_history_plus_forecast_windows'))
+            if packet.get('kind') == 'prepared_linear':
+                protocol.update(native_time_unit=packet['native_unit'],
+                    primary_space='prepared_input_space',
+                    model_input_scaler='PreparedLinearDataset/'+train_dataset.normalization,
+                    normalization=('MinMax_on_seen_records_train_plus_validation_no_test'
+                                   if train_dataset.normalization == 'clinical_seen' else
+                                   'MinMax_from_frozen_training_metadata_only'),
+                    prepared_linear=global_args['prepared_linear_manifest'],
+                    history_native=packet['history_seconds'],
+                    forecast_native=packet['duration_seconds']-packet['history_seconds'],
+                    preprocessing='frozen arrays; no resplitting or reinterpolation')
+                if packet['native_unit'] != 'seconds':
+                    protocol.pop('history_seconds', None)
+                    protocol.pop('forecast_seconds', None)
+                np.savez(os.path.join(model_save_dir_path, 'prepared_scaler.npz'),
+                         minimum=train_dataset.minimum, ranges=train_dataset.scale)
             with open(os.path.join(result_save_dir_path, 'evaluation_protocol.json'), 'w') as f:
                 json.dump(protocol, f, indent=2, ensure_ascii=False, allow_nan=False)
             with open(os.path.join(result_save_dir_path, 'metrics.json'), 'w') as f:

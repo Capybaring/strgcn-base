@@ -23,3 +23,5 @@ __all__ = [
     "PhysionetCLSProcessor",
     "MIMIC3CLSProcessor"
 ]
+
+from .PreparedLinearProcessor import PreparedLinearProcessor

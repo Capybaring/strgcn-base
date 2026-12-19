@@ -2,6 +2,10 @@
 
 ## 新实验入口
 
+离线插值数据的六基线、四数据集、五 seed、FullExo 实验（120次）：
+`python scripts/run_prepared_linear.py --data-root /path/to/prepared_linear --device cuda:2 --batch-size 32`。
+读取已生成的规则网格和原始查询 X，医疗保持 seen-record MinMax，工业保持训练集 MinMax。[数据目录与运行说明](docs/PREPARED_LINEAR_EXPERIMENTS_zh.md)。
+
 四个不规则外生数据集统一协议（PhysioNet、MIMIC、DIST、GHL）：
 `python scripts/run_four_datasets.py --data-root /path/to/tpatch-data --device cuda:2 --jobs 1`。
 默认六个 baseline、五个 seed（2024–2028）、120 次训练；GHL 为6个 PV+5个 OP，真实零值保留，MIMIC 12→36小时并恢复全部96个变量；DIST 和 GHL 默认使用 10 个时间块，块内按训练、验证、测试顺序划分为 60%/20%/20%。DIST 600→150秒，GHL 60→15秒，规则网格间隔分别为15秒、1秒。详见 [数据协议与 GHL 准备](docs/FOUR_DATASET_PROTOCOL_zh.md)。
