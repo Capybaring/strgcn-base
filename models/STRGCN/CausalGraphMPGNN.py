@@ -243,6 +243,14 @@ class CausalGraphMPGNN(nn.Module):
         """Inspect DCF matrices/curves on a batch, without running the encoder."""
         return self.forward(**batch, return_lag_diagnostics=True)
 
+    def fuse_for_queries(self, *args):
+        fused, memory = self.fuse_features(*args)
+        return fused, memory, None
+
+    def query_exogenous(self, query, memory, qt, mt, qvalid, mvalid, qtypes, mtypes,
+                        static, query_ids, source_ids, context):
+        return self.query_x(query, memory, qt, mt, qvalid, mvalid, qtypes, mtypes, static)
+
     def forward(self, batch_value, batch_timestamp, batch_var_idx, batch_node_type=None,
                 batch_pred_mask=None, batch_pad_mask=None, return_lag_diagnostics=False, **unused):
         if batch_node_type is None or batch_pred_mask is None or batch_value.ndim != 2:
@@ -321,13 +329,14 @@ class CausalGraphMPGNN(nn.Module):
         xt, yt = sorted_times[0::2], tt[1::2]
         xv, yv = ov[0::2], ov[1::2]
         xtypes, ytypes = ty[0::2], ty[1::2]
-        fused, query_memory_x = self.fuse_features(hy, hx, yt, xt, yv, historical_x, ytypes, xtypes,
+        fused, query_memory_x, query_context = self.fuse_for_queries(hy, hx, yt, xt, yv, historical_x, ytypes, xtypes,
                             lag, ids.flatten()[oi[1::2]], ids.flatten()[oi[0::2]])
         query_times, query_ids = times.flatten()[qi], ids.flatten()[qi]
         query = self.time(query_times)+self.variable(query_ids)
         query_types = self.node_type(torch.ones_like(query_ids))
         query = self.query_y(query, fused, query_times, yt, qv, yv, query_types, ytypes, st[1::2])
-        query = self.query_x(query, query_memory_x, query_times, tt[0::2], qv, xv, query_types, xtypes, st[0::2])
+        query = self.query_exogenous(query, query_memory_x, query_times, tt[0::2], qv, xv,
+            query_types, xtypes, st[0::2], query_ids, ids.flatten()[oi[0::2]], query_context)
         prediction = torch.where(qv, self.readout(query).squeeze(-1), 0.)
         output = values.new_zeros(values.numel()).scatter_add(0, qi.flatten(), prediction.flatten())
         return output.reshape_as(values)[..., None]

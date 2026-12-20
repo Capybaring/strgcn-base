@@ -28,6 +28,10 @@ def build_config(seed, args, aggregation='attention', mode='FullExo',
     params = config['model_config']['model_params']
     params.update(within_aggregation=aggregation, fusion_aggregation=aggregation,
         checkpoint_aggregation=not args.no_aggregation_checkpoint)
+    if getattr(args,'relation_learning','none')=='hard_concrete':
+        params.update(relation_learning='hard_concrete',sparse_lambda=args.sparse_lambda,
+            relation_temperature=args.relation_temperature,relation_gamma=args.relation_gamma,
+            relation_zeta=args.relation_zeta,relation_init_logit=args.relation_init_logit)
     if args.chunk_size is not None:
         params['receiver_chunk_size'] = args.chunk_size
     if args.score_budget is not None:
@@ -36,7 +40,7 @@ def build_config(seed, args, aggregation='attention', mode='FullExo',
 
 
 def write_summary(output, rows, seeds, aggregation='attention', modes=None,
-                  history_hours=12, forecast_hours=36):
+                  history_hours=12, forecast_hours=36, relation_learning='none'):
     modes = modes or ['FullExo']
     (output/'summary_all_seeds.json').write_text(json.dumps(rows, indent=2))
     summary = []
@@ -44,6 +48,7 @@ def write_summary(output, rows, seeds, aggregation='attention', modes=None,
         good = [r for r in rows if r['exit_code'] == 0 and r.get('input_mode', 'FullExo') == mode]
         result = dict(model='TemporalTripleMPGNN', dataset='mimic', input_mode=mode,
             history_hours=history_hours, forecast_hours=forecast_hours, within_role_aggregation=aggregation,
+            relation_learning=relation_learning,
             fusion_aggregation=aggregation, expected_seeds=list(seeds),
             completed_seeds=[r['seed'] for r in good], complete=len(good) == len(seeds))
         for metric in ('mse', 'mae'):
@@ -60,11 +65,14 @@ def write_summary(output, rows, seeds, aggregation='attention', modes=None,
 
 
 def main(aggregation='attention', history_hours=12, forecast_hours=36,
-         default_seeds=(2025, 2026, 2027), default_input_mode='FullExo'):
+         default_seeds=(2025, 2026, 2027), default_input_mode='FullExo',relation_learning='none'):
     if aggregation not in ('attention', 'hierarchical_mean'):
         raise ValueError('Unsupported fixed experiment aggregation')
     if history_hours <= 0 or forecast_hours <= 0 or history_hours + forecast_hours != 48:
         raise ValueError('MIMIC history and forecast must be positive and total 48 hours')
+    if relation_learning not in ('none','hard_concrete') or (
+        relation_learning=='hard_concrete' and aggregation!='hierarchical_mean'):
+        raise ValueError('Sparse relations require hierarchical mean MPGNNs')
     parser = argparse.ArgumentParser(description=f'MIMIC {history_hours}h -> {forecast_hours}h, three {aggregation} MPGNNs, FullExo/NoExo')
     parser.add_argument('--data-root', type=Path, default=ROOT/'data/tpatch-data')
     parser.add_argument('--output', type=Path)
@@ -81,7 +89,20 @@ def main(aggregation='attention', history_hours=12, forecast_hours=36,
     parser.add_argument('--max-samples-per-split', type=int)
     parser.add_argument('--small-model', action='store_true')
     parser.add_argument('--plan-only', action='store_true')
+    if relation_learning=='hard_concrete':
+        parser.add_argument('--sparse-lambda',type=float,default=1e-4)
+        parser.add_argument('--relation-temperature',type=float,default=2/3)
+        parser.add_argument('--relation-gamma',type=float,default=-.1)
+        parser.add_argument('--relation-zeta',type=float,default=1.1)
+        parser.add_argument('--relation-init-logit',type=float,default=2.)
     args = parser.parse_args()
+    args.relation_learning=relation_learning
+    if relation_learning=='hard_concrete':
+        import math
+        if not all(math.isfinite(v) for v in (args.sparse_lambda,args.relation_temperature,
+            args.relation_gamma,args.relation_zeta,args.relation_init_logit)) or not (
+            args.sparse_lambda>=0 and args.relation_temperature>0 and args.relation_gamma<0 and args.relation_zeta>1):
+            parser.error('Invalid finite sparse coefficient or Hard Concrete settings')
     if len(args.seeds) != len(set(args.seeds)) or any(s < 0 for s in args.seeds):
         parser.error('Seeds must be distinct nonnegative integers')
     if args.profile_steps < 0 or any(v is not None and v < 1 for v in (
@@ -91,7 +112,8 @@ def main(aggregation='attention', history_hours=12, forecast_hours=36,
     modes = ['FullExo', 'NoExo'] if args.compare_exogenous or args.input_mode == 'both' else [args.input_mode]
     tag = 'compare_exogenous' if len(modes) == 2 else args.input_mode
     task = f'{history_hours:g}h{forecast_hours:g}h'
-    output = (args.output or ROOT/'results'/f'mimic_{task}_temporal_triple_{aggregation}_{tag}'/
+    version='sparse_relation' if relation_learning=='hard_concrete' else aggregation
+    output = (args.output or ROOT/'results'/f'mimic_{task}_temporal_triple_{version}_{tag}'/
         f'{datetime.now():%Y%m%d_%H%M%S}_{os.getpid()}').resolve()
     output.mkdir(parents=True, exist_ok=False)
     example = build_config(args.seeds[0], args, aggregation, modes[0], history_hours, forecast_hours)
@@ -119,6 +141,15 @@ def main(aggregation='attention', history_hours=12, forecast_hours=36,
         arguments={k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()},
         commit=subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
         working_tree_dirty=bool(subprocess.check_output(['git', 'status', '--porcelain'], cwd=ROOT, text=True)))
+    if relation_learning=='hard_concrete':
+        manifest.update(architecture_version='temporal_triple_sparse_relation_v1',
+            relation_learning=relation_learning,sparse_lambda=args.sparse_lambda,
+            relation_temperature=args.relation_temperature,relation_gamma=args.relation_gamma,
+            relation_zeta=args.relation_zeta,relation_init_logit=args.relation_init_logit,
+            relation_shape=[53,43],historical_auxiliary_loss=False,stop_gradient=False,
+            relation_reuse='one sampled A and same node-gate parameters in fusion and query-X',
+            aggregation_definition='X-X/Y-Y unchanged hierarchical_mean; X-Y uses Hard Concrete A times node gate; count denominators',
+            initialization='Hard Concrete logits configured; original node gates start at 0.5')
     (output/'manifest.json').write_text(json.dumps(manifest, indent=2))
     rows = []
     for seed in args.seeds:
@@ -143,7 +174,7 @@ def main(aggregation='attention', history_hours=12, forecast_hours=36,
                 metrics = json.loads((run/'results/metrics.json').read_text())
                 row.update(mse=metrics['test']['mse'], mae=metrics['test']['mae'])
             rows.append(row)
-            write_summary(output, rows, args.seeds, aggregation, modes, history_hours, forecast_hours)
+            write_summary(output, rows, args.seeds, aggregation, modes, history_hours, forecast_hours,relation_learning)
             print(f'[seed={seed}, {mode}] finished: exit_code={completed.returncode}', flush=True)
     print(f'MIMIC three-{aggregation} MPGNN outputs: {output}', flush=True)
     return int(any(r['exit_code'] for r in rows))
