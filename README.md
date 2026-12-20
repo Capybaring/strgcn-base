@@ -2,6 +2,10 @@
 
 ## 新实验入口
 
+MIMIC 24小时历史→24小时预测，仅当前三路分层门控均值 TemporalTripleMPGNN：
+`bash scripts/run_mimic_24h24h_hierarchical_mean.sh --device cuda:0 --batch-size 32 --epochs 50`。
+默认 FullExo／NoExo、五个 seed（2024–2028），共10次顺序训练；读取原始不规则医疗数据，详见 [说明](docs/MIMIC_24H24H_HIERARCHICAL_MEAN_zh.md)。
+
 离线插值数据的六基线、四数据集、五 seed、FullExo 实验（120次）：
 `python scripts/run_prepared_linear.py --data-root /path/to/prepared_linear --device cuda:2 --batch-size 32`。
 读取已生成的规则网格和原始查询 X，医疗保持 seen-record MinMax，工业保持训练集 MinMax。[数据目录与运行说明](docs/PREPARED_LINEAR_EXPERIMENTS_zh.md)。
