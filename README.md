@@ -2,10 +2,6 @@
 
 ## 新实验入口
 
-共享稀疏 X→Y 关系版 TemporalTripleMPGNN，MIMIC 24→24：
-`bash scripts/run_mimic_24h24h_sparse_relation.sh --device cuda:0 --batch-size 32 --epochs 50`。
-默认仅 FullExo、五个 seed（2024–2028）；Hard Concrete 关系同时用于历史分层均值融合与外生查询，预测损失直接训练关系，加稀疏正则。详见 [公式与运行说明](docs/MIMIC_24H24H_SPARSE_RELATION_zh.md)。
-
 MIMIC 24小时历史→24小时预测，仅当前三路分层门控均值 TemporalTripleMPGNN：
 `bash scripts/run_mimic_24h24h_hierarchical_mean.sh --device cuda:0 --batch-size 32 --epochs 50`。
 默认 FullExo／NoExo、五个 seed（2024–2028），共10次顺序训练；读取原始不规则医疗数据，详见 [说明](docs/MIMIC_24H24H_HIERARCHICAL_MEAN_zh.md)。

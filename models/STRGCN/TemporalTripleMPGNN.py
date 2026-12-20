@@ -1,26 +1,16 @@
 """Variable-local temporal attention -> three independently parameterized MPGNNs."""
-import math
 import torch
 from .TemporalAttentionMPGNN import TemporalAttentionMPGNN, LateVariablePrefixMPGNN
 from .LateVariableAttentionMPGNN import LateVariableAttentionMPGNN
 from .LateVariableHierarchicalMeanMPGNN import LateVariableHierarchicalMeanMPGNN
-from .SparseRelationMPGNN import HardConcreteRelations, SparseRelationFusion, RelationQueryAttention
 
 
 class TemporalTripleMPGNN(TemporalAttentionMPGNN):
     def __init__(self, *args, fusion_aggregation='mean', within_aggregation='mean',
-                 checkpoint_aggregation=True, relation_learning='none', sparse_lambda=1e-4,
-                 relation_temperature=2/3, relation_gamma=-.1, relation_zeta=1.1,
-                 relation_init_logit=2., **kwargs):
+                 checkpoint_aggregation=True, **kwargs):
         choices = ('mean', 'attention', 'hierarchical_mean')
         if fusion_aggregation not in choices or within_aggregation not in choices:
             raise ValueError('Aggregation must be mean, attention or hierarchical_mean')
-        if relation_learning not in ('none','hard_concrete'):
-            raise ValueError('relation_learning must be none or hard_concrete')
-        if relation_learning=='hard_concrete' and fusion_aggregation!='hierarchical_mean':
-            raise ValueError('Sparse X-Y relations require hierarchical_mean fusion')
-        if not math.isfinite(sparse_lambda) or sparse_lambda<0:
-            raise ValueError('sparse_lambda must be finite and nonnegative')
         super().__init__(*args, **kwargs)
         self.within_x = LateVariablePrefixMPGNN(self.hid_dim, self.fusion.dropout.p)
         self.within_y = LateVariablePrefixMPGNN(self.hid_dim, self.fusion.dropout.p)
@@ -43,21 +33,13 @@ class TemporalTripleMPGNN(TemporalAttentionMPGNN):
                         self.num_vars, self.query_y.chunk_size, self.query_y.score_budget,
                         checkpoint_aggregation, preserve_rng=False)
                 setattr(self, name, op)
-        self.relation_learning=relation_learning
-        self.sparse_lambda=sparse_lambda
-        if relation_learning=='hard_concrete':
-            self.relations=HardConcreteRelations(self.is_exo,self.is_static,relation_temperature,
-                relation_gamma,relation_zeta,relation_init_logit)
-            self.fusion=SparseRelationFusion(self.fusion)
-            self.query_x=RelationQueryAttention(self.query_x)
-            self.query_x.checkpoint_attention=checkpoint_aggregation
-        self._sparse_sources_present=False
 
     def _propagate(self, op, y, x, yt, xt, yvalid, source_valid, ytypes, xtypes, yvar, xvar):
         inputs = (y, x, yt, xt, yvalid, source_valid, ytypes, xtypes)
         return op(*inputs, yvar, xvar, self.is_static[xvar]) if isinstance(op, LateVariableHierarchicalMeanMPGNN) else op(*inputs)
 
-    def role_features(self, hy, hx, yt, xt, yv, ytypes, xtypes, yvar, xvar):
+    def fuse_features(self, hy, hx, yt, xt, yv, historical_x, ytypes, xtypes,
+                      lag, yvar, xvar):
         # Time arrays have inf in X padding, so every finite timestamp is valid.
         xv = torch.isfinite(xt)
         ey, ex = self.variable(yvar), self.variable(xvar)
@@ -73,38 +55,8 @@ class TemporalTripleMPGNN(TemporalAttentionMPGNN):
         y_new = torch.where(yv[..., None], y_new, hy)
         # Reattach identity explicitly; each MPNN emits D-dimensional points.
         x, y = torch.cat((x_new, ex), -1), torch.cat((y_new, ey), -1)
-        return y, x
-
-    def fuse_features(self, hy, hx, yt, xt, yv, historical_x, ytypes, xtypes,
-                      lag, yvar, xvar):
-        y, x = self.role_features(hy,hx,yt,xt,yv,ytypes,xtypes,yvar,xvar)
         fused = self._propagate(self.fusion, y, x, yt, xt, yv, historical_x, ytypes, xtypes, yvar, xvar)
         return fused, self.x_memory(x)
-
-    def fuse_for_queries(self, hy, hx, yt, xt, yv, historical_x, ytypes, xtypes, lag, yvar, xvar):
-        if self.relation_learning=='none':
-            return super().fuse_for_queries(hy,hx,yt,xt,yv,historical_x,ytypes,xtypes,lag,yvar,xvar)
-        y,x=self.role_features(hy,hx,yt,xt,yv,ytypes,xtypes,yvar,xvar)
-        # One differentiable draw, local to this forward. Checkpoint replay never resamples A.
-        self._sparse_sources_present=bool((torch.isfinite(xt) & ~self.is_static[xvar]).any())
-        matrix=self.relations() if self._sparse_sources_present else torch.zeros_like(self.relations.logits)
-        fused=self.fusion(y,x,yt,xt,yv,historical_x,ytypes,xtypes,yvar,xvar,
-            self.is_static[xvar],matrix,self.relations)
-        return fused,self.x_memory(x),dict(matrix=matrix,raw_x=x)
-
-    def query_exogenous(self, query, memory, qt, mt, qvalid, mvalid, qtypes, mtypes,
-                        static, query_ids, source_ids, context):
-        if self.relation_learning=='none':
-            return super().query_exogenous(query,memory,qt,mt,qvalid,mvalid,qtypes,mtypes,
-                static,query_ids,source_ids,context)
-        return self.query_x(query,memory,qt,mt,qvalid,mvalid,qtypes,mtypes,static,
-            query_ids,source_ids,context['raw_x'],self.variable(query_ids),context['matrix'],
-            self.fusion,self.relations)
-
-    def auxiliary_loss(self):
-        if self.relation_learning=='hard_concrete' and self._sparse_sources_present:
-            return self.sparse_lambda*self.relations.penalty()
-        return self.readout[0].weight.sum()*0
 
     def protocol(self):
         result = super().protocol()
@@ -167,21 +119,4 @@ class TemporalTripleMPGNN(TemporalAttentionMPGNN):
                 inactive_message_branches=['X-X', 'X-Y', 'query-X'],
                 empty_exogenous=True,
                 fusion_fallback='existing residual projection of [updated Y || variable identity]; no X messages')
-        if self.relation_learning=='hard_concrete':
-            result.update(architecture='TemporalTripleMPGNN with shared sparse X-Y relations',
-                relation_scope='sparse_xy_hierarchical_mean_and_shared_relation_query',
-                relation_learning=self.relation_learning,relation_shape=list(self.relations.logits.shape),
-                relation_target_ids=self.relations.target_ids.tolist(),relation_source_ids=self.relations.source_ids.tolist(),
-                relation_gate='Hard Concrete, one global Y-by-dynamic-X sample reused per forward; deterministic eval',
-                relation_temperature=self.relations.temperature,relation_gamma=self.relations.gamma,
-                relation_zeta=self.relations.zeta,sparse_lambda=self.sparse_lambda,
-                fusion='A_uv times original state/time node gate; node and variable COUNT denominators unchanged',
-                hierarchical_mean='X-Y Hard Concrete variable relation and sigmoid node gate; within-role operators unchanged',
-                gate_normalization='legal node counts and nonempty variable counts; never gate sums; Hard Concrete A=0 masks query edges',
-                query_x='log(A_uv)+logsigmoid(shared B score), original null logit zero; closed graph returns query unchanged',
-                static_relations='unpenalized A=1 for static baselines; node time score zero',
-                auxiliary_loss=True,auxiliary_objective='lambda * mean Hard Concrete nonzero probability',
-                historical_auxiliary_loss=False,stop_gradient=False,additional_lag_kernel=False,
-                within_role_relations_unchanged=True,
-                gate_initialization='relation logits configured separately; original node gates start at 0.5')
         return result
