@@ -28,6 +28,7 @@ def build_config(seed, args, aggregation='attention', mode='FullExo',
     params = config['model_config']['model_params']
     params.update(within_aggregation=aggregation, fusion_aggregation=aggregation,
         checkpoint_aggregation=not args.no_aggregation_checkpoint)
+    params['query_aggregation'] = getattr(args, 'query_aggregation', 'node_attention')
     if args.chunk_size is not None:
         params['receiver_chunk_size'] = args.chunk_size
     if args.score_budget is not None:
@@ -36,7 +37,7 @@ def build_config(seed, args, aggregation='attention', mode='FullExo',
 
 
 def write_summary(output, rows, seeds, aggregation='attention', modes=None,
-                  history_hours=12, forecast_hours=36):
+                  history_hours=12, forecast_hours=36, query_aggregation='node_attention'):
     modes = modes or ['FullExo']
     (output/'summary_all_seeds.json').write_text(json.dumps(rows, indent=2))
     summary = []
@@ -44,7 +45,7 @@ def write_summary(output, rows, seeds, aggregation='attention', modes=None,
         good = [r for r in rows if r['exit_code'] == 0 and r.get('input_mode', 'FullExo') == mode]
         result = dict(model='TemporalTripleMPGNN', dataset='mimic', input_mode=mode,
             history_hours=history_hours, forecast_hours=forecast_hours, within_role_aggregation=aggregation,
-            fusion_aggregation=aggregation, expected_seeds=list(seeds),
+            fusion_aggregation=aggregation, query_aggregation=query_aggregation, expected_seeds=list(seeds),
             completed_seeds=[r['seed'] for r in good], complete=len(good) == len(seeds))
         for metric in ('mse', 'mae'):
             values = [r[metric] for r in good]
@@ -60,7 +61,8 @@ def write_summary(output, rows, seeds, aggregation='attention', modes=None,
 
 
 def main(aggregation='attention', history_hours=12, forecast_hours=36,
-         default_seeds=(2025, 2026, 2027), default_input_mode='FullExo'):
+         default_seeds=(2025, 2026, 2027), default_input_mode='FullExo',
+         query_aggregation='node_attention'):
     if aggregation not in ('attention', 'hierarchical_mean'):
         raise ValueError('Unsupported fixed experiment aggregation')
     if history_hours <= 0 or forecast_hours <= 0 or history_hours + forecast_hours != 48:
@@ -78,10 +80,14 @@ def main(aggregation='attention', history_hours=12, forecast_hours=36,
     parser.add_argument('--chunk-size', type=int, help='Optional receiver chunk size for memory control')
     parser.add_argument('--score-budget', type=int, help='Optional per-chunk score/mask element budget')
     parser.add_argument('--no-aggregation-checkpoint', action='store_true')
+    parser.add_argument('--query-aggregation', choices=['node_attention', 'hierarchical_mean'],
+                        default=query_aggregation, help='Variable-first queries share existing MPGNN variable gates')
     parser.add_argument('--max-samples-per-split', type=int)
     parser.add_argument('--small-model', action='store_true')
     parser.add_argument('--plan-only', action='store_true')
     args = parser.parse_args()
+    if args.query_aggregation == 'hierarchical_mean' and aggregation != 'hierarchical_mean':
+        parser.error('Shared hierarchical queries require three hierarchical_mean MPGNNs')
     if len(args.seeds) != len(set(args.seeds)) or any(s < 0 for s in args.seeds):
         parser.error('Seeds must be distinct nonnegative integers')
     if args.profile_steps < 0 or any(v is not None and v < 1 for v in (
@@ -91,7 +97,8 @@ def main(aggregation='attention', history_hours=12, forecast_hours=36,
     modes = ['FullExo', 'NoExo'] if args.compare_exogenous or args.input_mode == 'both' else [args.input_mode]
     tag = 'compare_exogenous' if len(modes) == 2 else args.input_mode
     task = f'{history_hours:g}h{forecast_hours:g}h'
-    output = (args.output or ROOT/'results'/f'mimic_{task}_temporal_triple_{aggregation}_{tag}'/
+    version = 'hierarchical_query' if args.query_aggregation == 'hierarchical_mean' else aggregation
+    output = (args.output or ROOT/'results'/f'mimic_{task}_temporal_triple_{version}_{tag}'/
         f'{datetime.now():%Y%m%d_%H%M%S}_{os.getpid()}').resolve()
     output.mkdir(parents=True, exist_ok=False)
     example = build_config(args.seeds[0], args, aggregation, modes[0], history_hours, forecast_hours)
@@ -119,6 +126,15 @@ def main(aggregation='attention', history_hours=12, forecast_hours=36,
         arguments={k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()},
         commit=subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
         working_tree_dirty=bool(subprocess.check_output(['git', 'status', '--porcelain'], cwd=ROOT, text=True)))
+    manifest['query_aggregation'] = args.query_aggregation
+    if args.query_aggregation == 'hierarchical_mean':
+        manifest.update(architecture_version='temporal_triple_hierarchical_query_v1',
+            query_relation_reuse='query-Y: within_y; query-X: fusion; original variable Q/K/bias and embeddings',
+            query_normalization='node sigmoid gate then count mean per variable, variable sigmoid gate then count mean across variables',
+            query_extra_parameters=0, query_extra_loss=False, stop_gradient=False,
+            query_null_source=False, query_gate_scaling='unscaled sigmoid gates',
+            query_node_gate='original query QK/sqrt(head_dim), changed from softmax to sigmoid',
+            unchanged='data protocol; all three MPGNN operators; forecast loss; query projections, residuals, FFN and prediction head')
     (output/'manifest.json').write_text(json.dumps(manifest, indent=2))
     rows = []
     for seed in args.seeds:
@@ -143,7 +159,8 @@ def main(aggregation='attention', history_hours=12, forecast_hours=36,
                 metrics = json.loads((run/'results/metrics.json').read_text())
                 row.update(mse=metrics['test']['mse'], mae=metrics['test']['mae'])
             rows.append(row)
-            write_summary(output, rows, args.seeds, aggregation, modes, history_hours, forecast_hours)
+            write_summary(output, rows, args.seeds, aggregation, modes, history_hours, forecast_hours,
+                          args.query_aggregation)
             print(f'[seed={seed}, {mode}] finished: exit_code={completed.returncode}', flush=True)
     print(f'MIMIC three-{aggregation} MPGNN outputs: {output}', flush=True)
     return int(any(r['exit_code'] for r in rows))

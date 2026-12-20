@@ -243,6 +243,11 @@ class CausalGraphMPGNN(nn.Module):
         """Inspect DCF matrices/curves on a batch, without running the encoder."""
         return self.forward(**batch, return_lag_diagnostics=True)
 
+    def decode_query(self, kind, query, memory, qt, mt, qvalid, mvalid, qtypes, mtypes,
+                     source_static, query_ids, source_ids):
+        return getattr(self, 'query_' + kind)(query, memory, qt, mt, qvalid, mvalid,
+                                             qtypes, mtypes, source_static)
+
     def forward(self, batch_value, batch_timestamp, batch_var_idx, batch_node_type=None,
                 batch_pred_mask=None, batch_pad_mask=None, return_lag_diagnostics=False, **unused):
         if batch_node_type is None or batch_pred_mask is None or batch_value.ndim != 2:
@@ -326,8 +331,10 @@ class CausalGraphMPGNN(nn.Module):
         query_times, query_ids = times.flatten()[qi], ids.flatten()[qi]
         query = self.time(query_times)+self.variable(query_ids)
         query_types = self.node_type(torch.ones_like(query_ids))
-        query = self.query_y(query, fused, query_times, yt, qv, yv, query_types, ytypes, st[1::2])
-        query = self.query_x(query, query_memory_x, query_times, tt[0::2], qv, xv, query_types, xtypes, st[0::2])
+        query = self.decode_query('y', query, fused, query_times, yt, qv, yv,
+            query_types, ytypes, st[1::2], query_ids, ids.flatten()[oi[1::2]])
+        query = self.decode_query('x', query, query_memory_x, query_times, tt[0::2], qv, xv,
+            query_types, xtypes, st[0::2], query_ids, ids.flatten()[oi[0::2]])
         prediction = torch.where(qv, self.readout(query).squeeze(-1), 0.)
         output = values.new_zeros(values.numel()).scatter_add(0, qi.flatten(), prediction.flatten())
         return output.reshape_as(values)[..., None]

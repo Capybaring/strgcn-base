@@ -2,6 +2,10 @@
 
 ## 新实验入口
 
+变量优先查询版 TemporalTripleMPGNN，MIMIC 24→24：
+`bash scripts/run_mimic_24h24h_hierarchical_query.sh --device cuda:0 --batch-size 32 --epochs 50`。
+两次查询均改为节点门控均值→变量门控均值，分别复用 Y-Y、X-Y 的变量关系；默认五个 seed 的 FullExo／NoExo 共10次。无新增参数或损失，详见 [公式与对照说明](docs/MIMIC_24H24H_HIERARCHICAL_QUERY_zh.md)。
+
 MIMIC 24小时历史→24小时预测，仅当前三路分层门控均值 TemporalTripleMPGNN：
 `bash scripts/run_mimic_24h24h_hierarchical_mean.sh --device cuda:0 --batch-size 32 --epochs 50`。
 默认 FullExo／NoExo、五个 seed（2024–2028），共10次顺序训练；读取原始不规则医疗数据，详见 [说明](docs/MIMIC_24H24H_HIERARCHICAL_MEAN_zh.md)。
