@@ -16,6 +16,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from scripts.run_mimic_12h36h_exogenous import build_config as build_mean_config
+from utils.reproducibility import strict_environment
 
 
 def build_config(seed, args, aggregation='attention', mode='FullExo',
@@ -29,6 +30,7 @@ def build_config(seed, args, aggregation='attention', mode='FullExo',
     params.update(within_aggregation=aggregation, fusion_aggregation=aggregation,
         checkpoint_aggregation=not args.no_aggregation_checkpoint)
     params['query_aggregation'] = getattr(args, 'query_aggregation', 'node_attention')
+    config['train_config']['strict_reproducibility'] = getattr(args, 'strict_reproducibility', False)
     if args.chunk_size is not None:
         params['receiver_chunk_size'] = args.chunk_size
     if args.score_budget is not None:
@@ -37,7 +39,8 @@ def build_config(seed, args, aggregation='attention', mode='FullExo',
 
 
 def write_summary(output, rows, seeds, aggregation='attention', modes=None,
-                  history_hours=12, forecast_hours=36, query_aggregation='node_attention'):
+                  history_hours=12, forecast_hours=36, query_aggregation='node_attention',
+                  strict_reproducibility=False):
     modes = modes or ['FullExo']
     (output/'summary_all_seeds.json').write_text(json.dumps(rows, indent=2))
     summary = []
@@ -45,7 +48,8 @@ def write_summary(output, rows, seeds, aggregation='attention', modes=None,
         good = [r for r in rows if r['exit_code'] == 0 and r.get('input_mode', 'FullExo') == mode]
         result = dict(model='TemporalTripleMPGNN', dataset='mimic', input_mode=mode,
             history_hours=history_hours, forecast_hours=forecast_hours, within_role_aggregation=aggregation,
-            fusion_aggregation=aggregation, query_aggregation=query_aggregation, expected_seeds=list(seeds),
+            fusion_aggregation=aggregation, query_aggregation=query_aggregation,
+            strict_reproducibility=strict_reproducibility, expected_seeds=list(seeds),
             completed_seeds=[r['seed'] for r in good], complete=len(good) == len(seeds))
         for metric in ('mse', 'mae'):
             values = [r[metric] for r in good]
@@ -85,11 +89,15 @@ def main(aggregation='attention', history_hours=12, forecast_hours=36,
     parser.add_argument('--max-samples-per-split', type=int)
     parser.add_argument('--small-model', action='store_true')
     parser.add_argument('--plan-only', action='store_true')
+    parser.add_argument('--strict-reproducibility', action=argparse.BooleanOptionalAction, default=True,
+                        help='Default on: strict deterministic training, validation and test; unsupported kernels fail')
     args = parser.parse_args()
     if args.query_aggregation == 'relation_attention' and aggregation != 'hierarchical_mean':
         parser.error('Relation attention requires hierarchical_mean X-Y fusion')
     if len(args.seeds) != len(set(args.seeds)) or any(s < 0 for s in args.seeds):
         parser.error('Seeds must be distinct nonnegative integers')
+    if args.strict_reproducibility and any(s >= 2**32 for s in args.seeds):
+        parser.error('Strict reproducibility requires seeds below 2**32')
     if args.profile_steps < 0 or any(v is not None and v < 1 for v in (
         args.epochs, args.batch_size, args.chunk_size, args.score_budget, args.max_samples_per_split
     )):
@@ -98,6 +106,8 @@ def main(aggregation='attention', history_hours=12, forecast_hours=36,
     tag = 'compare_exogenous' if len(modes) == 2 else args.input_mode
     task = f'{history_hours:g}h{forecast_hours:g}h'
     version = 'relation_attention' if args.query_aggregation == 'relation_attention' else aggregation
+    if args.strict_reproducibility:
+        version += '_strict'
     output = (args.output or ROOT/'results'/f'mimic_{task}_temporal_triple_{version}_{tag}'/
         f'{datetime.now():%Y%m%d_%H%M%S}_{os.getpid()}').resolve()
     output.mkdir(parents=True, exist_ok=False)
@@ -127,6 +137,16 @@ def main(aggregation='attention', history_hours=12, forecast_hours=36,
         commit=subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
         working_tree_dirty=bool(subprocess.check_output(['git', 'status', '--porcelain'], cwd=ROOT, text=True)))
     manifest['query_aggregation'] = args.query_aggregation
+    manifest['strict_reproducibility'] = args.strict_reproducibility
+    manifest['reproducibility_policy'] = dict(
+        deterministic_algorithms='error_on_unsupported' if args.strict_reproducibility else 'framework_default',
+        sdpa_backend='math_only' if args.strict_reproducibility else 'framework_default',
+        independent_loader_generators=args.strict_reproducibility,
+        environment_by_seed={str(s):{k:strict_environment(s)[k] for k in (
+            'PYTHONHASHSEED','CUBLAS_WORKSPACE_CONFIG','OMP_NUM_THREADS','MKL_NUM_THREADS')}
+            for s in args.seeds} if args.strict_reproducibility else None,
+        runtime_file='seed_<seed>/<mode>/mimic/results/reproducibility.json',
+        scope='same source/data/configuration/software/hardware; single-process training')
     if args.query_aggregation == 'relation_attention':
         manifest.update(architecture_version='temporal_triple_relation_attention_v1',
             query_relation_reuse='query-X only: fusion variable Q/K/bias and embeddings; query-Y unchanged',
@@ -151,9 +171,12 @@ def main(aggregation='attention', history_hours=12, forecast_hours=36,
                 '--model_save_dir_path', str(run/'checkpoints'), '--result_save_dir_path', str(run/'results')]
             print(f'[seed={seed}, {mode}] three-{aggregation} MPGNN starting; log={run / "run.log"}', flush=True)
             started = time.perf_counter()
+            child_env = {**os.environ, 'OMP_NUM_THREADS':'1', 'MKL_NUM_THREADS':'1'}
+            if args.strict_reproducibility:
+                child_env = strict_environment(seed, child_env)
             with (run/'run.log').open('w') as log:
                 completed = subprocess.run(command, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT,
-                    env={**os.environ, 'OMP_NUM_THREADS':'1', 'MKL_NUM_THREADS':'1'})
+                    env=child_env)
             row = dict(model='TemporalTripleMPGNN', dataset='mimic', input_mode=mode, seed=seed,
                 exit_code=completed.returncode, wall_seconds=time.perf_counter()-started, mse=None, mae=None)
             if completed.returncode == 0:
@@ -161,8 +184,11 @@ def main(aggregation='attention', history_hours=12, forecast_hours=36,
                 row.update(mse=metrics['test']['mse'], mae=metrics['test']['mae'])
             rows.append(row)
             write_summary(output, rows, args.seeds, aggregation, modes, history_hours, forecast_hours,
-                          args.query_aggregation)
+                          args.query_aggregation, args.strict_reproducibility)
             print(f'[seed={seed}, {mode}] finished: exit_code={completed.returncode}', flush=True)
+            if args.strict_reproducibility and completed.returncode:
+                print(f'Strict run failed; stopping the queue. Inspect {run / "run.log"}', file=sys.stderr, flush=True)
+                return 1
     print(f'MIMIC three-{aggregation} MPGNN outputs: {output}', flush=True)
     return int(any(r['exit_code'] for r in rows))
 

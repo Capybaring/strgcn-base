@@ -62,7 +62,7 @@ bash scripts/run_mimic_12h36h_hierarchical_mean.sh --device cuda:2
 不会读取未来 Y 真值；历史 X→历史 Y 仅用历史 X，三路均保留来源时间不晚于接收时间。
 预测查询保持原先的可见 X 时间约束。
 
-结果单独写入 `results/mimic_12h36h_temporal_triple_hierarchical_mean_FullExo/<时间戳_PID>/`，
+结果单独写入 `results/mimic_12h36h_temporal_triple_hierarchical_mean_strict_FullExo/<时间戳_PID>/`，
 各 seed 保存配置/日志/权重/评价，根目录生成三 seed 的 `summary_mean_std.json/csv`。
 配置及评价协议明确记录 `hierarchical_mean_mpgnn_count=3` 和两个实际聚合方式。
 
@@ -89,7 +89,7 @@ bash scripts/run_mimic_12h36h_hierarchical_mean.sh --device cuda:2 --compare-exo
 NoExo 完全移除历史和未来 X，保留相同的 Y 目标、患者划分及模型配置。
 两组分别保存到每个 seed 的 `FullExo/mimic/` 与 `NoExo/mimic/`，
 汇总文件分别计算两组的三 seed 均值/标准差，不能混合为6个 seed。
-对比结果目录为 `results/mimic_12h36h_temporal_triple_hierarchical_mean_compare_exogenous/<时间戳_PID>/`。
+对比结果目录为 `results/mimic_12h36h_temporal_triple_hierarchical_mean_strict_compare_exogenous/<时间戳_PID>/`。
 单独跑 NoExo 可加 `--input-mode NoExo`；不传这两个参数时仍只跑 FullExo。
 
 ## 效率与验证
@@ -109,3 +109,5 @@ NoExo 完全移除历史和未来 X，保留相同的 Y 目标、患者划分及
 覆盖两种重算设置、重复观测不改变变量权重、门控整体抑制、状态/时间响应、静态来源、
 三路时间约束、缺失/无外生/置换、三个 seed 微型训练，以及旧版本回归。
 本地微型训练不代表真实 MIMIC 的预测性能。
+
+当前共享MIMIC入口默认启用严格可复现设置，模型结构不变；详见[严格复现说明](STRICT_REPRODUCIBILITY_zh.md)。

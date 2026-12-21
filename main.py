@@ -2,10 +2,17 @@ import json
 import os
 import sys
 import random
+from utils.reproducibility import bootstrap_cli, configure, loader_parameters, runtime_manifest
+
+# Hash randomization and cuBLAS must be configured before the training process
+# imports torch. The MIMIC runner normally supplies this environment already.
+_bootstrap_seed = bootstrap_cli('./config/new_arch/STRGCN/FINALCONF/STRGCN_Physionet2012.yaml') if __name__ == '__main__' else None
 import yaml
 import argparse
 import numpy as np
 import torch
+if _bootstrap_seed is not None:
+    configure(_bootstrap_seed, strict=True)
 import trainers
 import models
 import datasets
@@ -17,10 +24,6 @@ from utils.balanced_batch_sampler import BalancedBatchSampler
 from torch.utils.data import DataLoader
 import torch.distributed as dist
 from torch.utils.data.distributed import DistributedSampler
-
-#os.environ['CUBLAS_WORKSPACE_CONFIG'] = ':4096:8'
-#torch.backends.cudnn.deterministic = True
-#torch.use_deterministic_algorithms(True)
 
 def setup_distributed():
     try:  # try nccl else gloo
@@ -34,11 +37,8 @@ def cleanup_distributed():
     dist.destroy_process_group()
 
 
-def set_seed(seed: int) -> None:
-    torch.manual_seed(seed)
-    torch.cuda.manual_seed_all(seed)
-    np.random.seed(seed)
-    random.seed(seed)
+def set_seed(seed: int, strict=False) -> None:
+    configure(seed, strict=strict)
 
 
 def select_cuda_device(device, distributed=False):
@@ -71,6 +71,13 @@ def main(args):
     train_config = config_all["train_config"]
     model_config = config_all["model_config"]
     data_config = config_all["data_config"]
+    override = getattr(args, 'strict_reproducibility', None)
+    strict = train_config.get('strict_reproducibility', False) if override is None else override
+    if not isinstance(strict, bool):
+        raise ValueError('strict_reproducibility must be a boolean')
+    if strict and args.distributed:
+        raise ValueError('Strict reproducibility currently supports single-process training only')
+    train_config['strict_reproducibility'] = strict
     if model_config['model_name'] in ('JointGraphTransformer', 'DecayMPGNN', 'CausalGraphMPGNN', 'TripleMPGNN', 'TTCNMPGNN', 'TemporalAttentionMPGNN', 'TemporalTripleMPGNN', 'TemporalJointMPGNN') and not model_config['model_params'].get('include_future_x', True):
         # History-only/legacy ablations must not expose real future covariates.
         data_config['dataset_params'] = dict(
@@ -146,12 +153,16 @@ def main(args):
     load_checkpoint = train_config["load_checkpoint"]
     metrics = train_config.get("metrics", ["mae", "rmse", "mape"])
     device = getattr(args, "device", None) or train_config.get("device", "cuda")
+    set_seed(train_config["random_seed"], strict=strict)
     select_cuda_device(device, distributed=args.distributed)
     train_config["device"] = device
     global_args["device"] = device
 
-    # set random seeds for reproducibility
-    set_seed(train_config["random_seed"])
+    reproduction = runtime_manifest(train_config['random_seed'], strict, device, os.path.dirname(os.path.abspath(__file__)))
+    global_args['reproducibility'] = reproduction
+    with open(os.path.join(result_save_dir_path, 'reproducibility.json'), 'w') as stream:
+        json.dump(reproduction, stream, indent=2)
+    print('REPRODUCIBILITY ' + json.dumps(reproduction), flush=True)
 
     # ----------------------- Load data ------------------------
     data_processor_class = getattr(
@@ -249,6 +260,7 @@ def main(args):
         test_sampler = DistributedSampler(test_dataset, shuffle=False)
     else:
         train_sampler, valid_sampler, test_sampler = None, None, None
+    train_loader_params = loader_parameters(data_config['dataloader_params'], train_config['random_seed'], 0, strict)
 
     if use_balanced_sampler:
         train_labels = np.asarray(getattr(train_dataset, "_labels"), dtype=np.int64)
@@ -265,7 +277,7 @@ def main(args):
 
         _dl_params = {
             k: v
-            for k, v in data_config["dataloader_params"].items()
+            for k, v in train_loader_params.items()
             if k not in ("batch_size", "shuffle", "drop_last")
         }
         train_dataloader = DataLoader(
@@ -284,7 +296,7 @@ def main(args):
             collate_fn=train_dataset.collate_fn
             if hasattr(train_dataset, "collate_fn")
             else None,
-            **data_config["dataloader_params"],
+            **train_loader_params,
         )
 
     eval_dataloader_params = dict(data_config['dataloader_params'])
@@ -297,7 +309,7 @@ def main(args):
         collate_fn=valid_dataset.collate_fn
         if hasattr(valid_dataset, "collate_fn")
         else None,
-        **eval_dataloader_params,
+        **loader_parameters(eval_dataloader_params, train_config['random_seed'], 1, strict),
     )
     test_dataloader = DataLoader(
         test_dataset,
@@ -306,7 +318,7 @@ def main(args):
         collate_fn=test_dataset.collate_fn
         if hasattr(test_dataset, "collate_fn")
         else None,
-        **eval_dataloader_params,
+        **loader_parameters(eval_dataloader_params, train_config['random_seed'], 2, strict),
     )
 
     # ------------------------- Model ---------------------------
@@ -400,6 +412,11 @@ def main(args):
         dist.barrier()
 
     test_result, y_pred, y_true = trainer.test(test_dataloader, metrics=metrics)
+    reproduction['best_epoch'] = trainer.best_epoch
+    reproduction['best_validation_score'] = trainer.best_score
+    reproduction['test_checkpoint'] = getattr(trainer, 'test_checkpoint_info', None)
+    with open(os.path.join(result_save_dir_path, 'reproducibility.json'), 'w') as stream:
+        json.dump(reproduction, stream, indent=2)
 
     result = {}
     if rank == 0:
@@ -527,6 +544,7 @@ def main(args):
             protocol = dict(reference='usail-hkust/t-PatchGNN/lib/evaluation.py',
                 primary_metric='mse', primary_space='tpatch_input_space' if is_record else 'train_minmax_input_space',
                 aggregation='global_mean_per_variable_then_equal_mean_available_variables',
+                reproducibility=reproduction,
                 prediction_space='model_input_space', model_input_scaler=scaler_name,
                 normalization=('MinMax_on_training_windows_only_no_validation_or_test' if not is_record else
                                'identity_on_preprocessed_file' if packet['dataset'] == 'ushcn' else
@@ -669,6 +687,8 @@ if __name__ == "__main__":
     )
 
     parser.add_argument("--device", default=None, help="Override configured device, e.g. cpu or cuda:0")
+    parser.add_argument('--strict-reproducibility', action=argparse.BooleanOptionalAction, default=None,
+                        help='Override train_config.strict_reproducibility; deterministic kernels or explicit failure')
     parser.add_argument('--profile-steps', type=int, default=0,
                         help='Print synchronized stage timing for first N training batches only')
     parser.add_argument('--rolling-window-size', type=float, default=None,

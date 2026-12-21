@@ -55,7 +55,7 @@ bash scripts/run_mimic_12h36h_three_attention.sh --device cuda:2
 保留 batch_size=32、最多50轮、早停 patience=5、Adam lr=0.003 及原调度器。
 数据、患者划分 split_seed=42、归一化和原始不规则目标评价方式与均值版一致。
 
-默认输出：`results/mimic_12h36h_temporal_triple_attention_FullExo/<时间戳_PID>/`。
+默认输出：`results/mimic_12h36h_temporal_triple_attention_strict_FullExo/<时间戳_PID>/`。
 每个 seed 的配置、日志、权重和结果位于 `seed_<seed>/FullExo/mimic/`。
 根目录保存 `manifest.json`、`summary_all_seeds.json`、`summary_mean_std.json/csv`，
 汇总三 seed 的 MSE/MAE 均值和样本标准差（ddof=1），并标记失败、缺失和完整性。
@@ -105,3 +105,5 @@ python scripts/benchmark_causal_graph_mpgnn.py --device cpu \
 检查覆盖三路参数独立、初始均值等价、稠密公式/全部梯度、时间屏蔽、
 静态/缺失/无外生输入、三份正式配置、三 seed 微型训练，以及原均值入口回归。
 本地微型训练只验证实现和实验链路，不代表真实数据上的预测效果。
+
+当前共享MIMIC入口默认启用严格可复现设置，模型结构不变；详见[严格复现说明](STRICT_REPRODUCIBILITY_zh.md)。

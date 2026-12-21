@@ -15,10 +15,12 @@ bash scripts/run_mimic_24h24h_hierarchical_mean.sh --device cuda:0 --batch-size 
 
 仅FullExo或NoExo分别追加`--input-mode FullExo`、`--input-mode NoExo`。可用`--seeds`指定子集。默认batch=32、最大50轮，保留原早停；显存不足可用`--batch-size 16`。
 
-结果写入`results/mimic_24h24h_temporal_triple_hierarchical_mean_compare_exogenous/<时间戳_PID>/`，两种输入模式分开汇总；单模式目录以模式名结尾。manifest、每次config和summary均记录24→24任务。旧12→36入口及全局默认数据协议保持原行为。
+结果写入`results/mimic_24h24h_temporal_triple_hierarchical_mean_strict_compare_exogenous/<时间戳_PID>/`，两种输入模式分开汇总；单模式目录以模式名结尾。manifest、每次config和summary均记录24→24任务。旧12→36入口及全局默认数据协议保持原行为。
 
 仅生成配置、检查队列而不训练：
 
 ```bash
 DRY_RUN=1 bash scripts/run_mimic_24h24h_hierarchical_mean.sh --device cuda:0
 ```
+
+当前共享MIMIC入口默认启用严格可复现设置，模型结构不变；详见[严格复现说明](STRICT_REPRODUCIBILITY_zh.md)。

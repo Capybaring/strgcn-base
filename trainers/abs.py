@@ -110,6 +110,7 @@ class AbstractTrainer(ABC):
             warnings.warn("do_inverse_scaling is False, the output will not be inverse scaled.")
         self.device = next(self.model.parameters()).device
         self.best_score = torch.finfo(torch.float32).max if eval_metric_min_is_best else torch.finfo(torch.float32).min
+        self.best_epoch = None
         self.global_args = global_args
 
     def train(
@@ -184,6 +185,7 @@ class AbstractTrainer(ABC):
                         cur_score > self.best_score)
             if improved:
                 self.best_score = cur_score
+                self.best_epoch = epoch
                 if self.rank == 0:
                     best_eval_result = {f"{self.eval_metric_key}": cur_score}
                     for metric_name, metric_eval in metrics_evals_dict.items():
@@ -222,6 +224,12 @@ class AbstractTrainer(ABC):
         """
         # load best model
         state_dict = torch.load(self.model_save_path, map_location=torch.device('cpu'))
+        if (self.global_args or {}).get('reproducibility', {}).get('enabled', False):
+            from utils.reproducibility import state_dict_fingerprint
+            self.test_checkpoint_info = dict(path=os.path.abspath(self.model_save_path),
+                tensor_sha256=state_dict_fingerprint(state_dict), best_epoch=self.best_epoch,
+                best_validation_score=self.best_score)
+            print('TEST_CHECKPOINT ' + json.dumps(self.test_checkpoint_info), flush=True)
         self.model.load_state_dict(state_dict)
         self.model.to(self.device)
         # evaluate on test set
@@ -246,6 +254,7 @@ class AbstractTrainer(ABC):
                 else None,
                 "epoch": self.epoch_now,
                 "best_score": self.best_score,
+                "best_epoch": self.best_epoch,
             }
             torch.save(checkpoint, os.path.join(self.model_save_dir_path, filename))
 
@@ -263,6 +272,7 @@ class AbstractTrainer(ABC):
                 self.scheduler.load_state_dict(checkpoint["scheduler_state_dict"])
             self.epoch_now = checkpoint.get("epoch", 1)
             self.best_score = checkpoint.get("best_score", torch.finfo(torch.float32).max)
+            self.best_epoch = checkpoint.get('best_epoch')
         else:
             raise FileNotFoundError(f"No checkpoint found at '{filepath}'")
 

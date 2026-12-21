@@ -14,7 +14,7 @@ bash scripts/run_mimic_24h24h_relation_attention.sh \
 
 读取原始 `mimic/processed/mimic.pt` 及原配套文件。历史为[0,24)小时、未来为[24,48]小时，保留原53个Y、43个X、split_seed=42、归一化与真实未来Y标签协议。不要指向冻结的12→36插值文件。
 
-结果目录为 `results/mimic_24h24h_temporal_triple_relation_attention_compare_exogenous/<时间戳_PID>/`；单模式目录后缀为对应模式名。配置、manifest、metrics和summary记录 `query_aggregation: relation_attention`。
+默认开启严格可复现设置，模型结构不变。结果目录为 `results/mimic_24h24h_temporal_triple_relation_attention_strict_compare_exogenous/<时间戳_PID>/`；单模式目录后缀为对应模式名。配置、manifest、metrics和summary记录 `query_aggregation: relation_attention` 及strict设置；每次运行另保存环境、源码与测试最佳权重指纹。详见[严格复现说明](STRICT_REPRODUCIBILITY_zh.md)。
 
 ```bash
 DRY_RUN=1 bash scripts/run_mimic_24h24h_relation_attention.sh --device cuda:0
