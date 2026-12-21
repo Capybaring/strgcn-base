@@ -3,7 +3,6 @@ import torch
 from .TemporalAttentionMPGNN import TemporalAttentionMPGNN, LateVariablePrefixMPGNN
 from .LateVariableAttentionMPGNN import LateVariableAttentionMPGNN
 from .LateVariableHierarchicalMeanMPGNN import LateVariableHierarchicalMeanMPGNN
-from .HierarchicalQuery import HierarchicalQuery
 
 
 class TemporalTripleMPGNN(TemporalAttentionMPGNN):
@@ -12,11 +11,10 @@ class TemporalTripleMPGNN(TemporalAttentionMPGNN):
         choices = ('mean', 'attention', 'hierarchical_mean')
         if fusion_aggregation not in choices or within_aggregation not in choices:
             raise ValueError('Aggregation must be mean, attention or hierarchical_mean')
-        if query_aggregation not in ('node_attention', 'hierarchical_mean'):
-            raise ValueError('Query aggregation must be node_attention or hierarchical_mean')
-        if query_aggregation == 'hierarchical_mean' and (
-                within_aggregation != 'hierarchical_mean' or fusion_aggregation != 'hierarchical_mean'):
-            raise ValueError('Shared hierarchical queries require hierarchical_mean X-X/Y-Y/X-Y')
+        if query_aggregation not in ('node_attention', 'relation_attention'):
+            raise ValueError('Query aggregation must be node_attention or relation_attention; hierarchical mean queries were withdrawn')
+        if query_aggregation == 'relation_attention' and fusion_aggregation != 'hierarchical_mean':
+            raise ValueError('Relation attention requires hierarchical_mean X-Y fusion')
         super().__init__(*args, **kwargs)
         self.within_x = LateVariablePrefixMPGNN(self.hid_dim, self.fusion.dropout.p)
         self.within_y = LateVariablePrefixMPGNN(self.hid_dim, self.fusion.dropout.p)
@@ -40,18 +38,22 @@ class TemporalTripleMPGNN(TemporalAttentionMPGNN):
                         self.num_vars, self.query_y.chunk_size, self.query_y.score_budget,
                         checkpoint_aggregation, preserve_rng=False)
                 setattr(self, name, op)
-        if query_aggregation == 'hierarchical_mean':
-            self.query_y = HierarchicalQuery(self.query_y, checkpoint_aggregation)
-            self.query_x = HierarchicalQuery(self.query_x, checkpoint_aggregation)
+        if query_aggregation == 'relation_attention':
+            self.query_x.checkpoint_attention = checkpoint_aggregation
 
     def decode_query(self, kind, query, memory, qt, mt, qvalid, mvalid, qtypes, mtypes,
                      source_static, query_ids, source_ids):
-        if self.query_aggregation == 'node_attention':
+        if self.query_aggregation == 'node_attention' or kind == 'y' or not memory.shape[1]:
             return super().decode_query(kind, query, memory, qt, mt, qvalid, mvalid,
                 qtypes, mtypes, source_static, query_ids, source_ids)
-        relation = self.within_y if kind == 'y' else self.fusion
-        return getattr(self, 'query_' + kind)(query, memory, qt, mt, qvalid, mvalid,
-            qtypes, mtypes, source_static, query_ids, source_ids, self.variable, relation)
+        # Only query-X reuses fusion's existing variable relation. Query-Y remains
+        # the original attention, and neither query shares the MPGNN node gate.
+        target_ids = torch.where(qvalid, query_ids, 0)
+        ids = torch.where(mvalid, source_ids, 0)
+        relation = (self.fusion.variable_q(self.variable(target_ids)),
+                    self.fusion.variable_k(self.variable.weight), self.fusion.variable_bias, ids)
+        return self.query_x(query, memory, qt, mt, qvalid, mvalid, qtypes, mtypes,
+                            source_static, relation=relation)
 
     def _propagate(self, op, y, x, yt, xt, yvalid, source_valid, ytypes, xtypes, yvar, xvar):
         inputs = (y, x, yt, xt, yvalid, source_valid, ytypes, xtypes)
@@ -139,18 +141,19 @@ class TemporalTripleMPGNN(TemporalAttentionMPGNN):
                 inactive_message_branches=['X-X', 'X-Y', 'query-X'],
                 empty_exogenous=True,
                 fusion_fallback='existing residual projection of [updated Y || variable identity]; no X messages')
-        if self.query_aggregation == 'hierarchical_mean':
+        if self.query_aggregation == 'relation_attention':
             result.update(
-                architecture='TemporalTripleMPGNN with variable-first hierarchical mean queries',
-                relation_scope='triple_hierarchical_mean_with_shared_variable_query_gates',
-                query_relation_reuse='query-Y shares within_y variable Q/K/bias; query-X shares fusion variable Q/K/bias',
-                query_node_gate='sigmoid(original multi-head QK/sqrt(head_dim)); independent of MPGNN node gates',
-                query_normalization='mean gated nodes within each variable, mean gated variable summaries across legal nonempty variables; never gate sums',
-                query_null_source=False, query_empty_sources='input query unchanged, including FFN bypass',
-                query_gate_scaling='unscaled sigmoid gates, no factor-two or factor-four compensation',
+                architecture='TemporalTripleMPGNN with original attention queries and X-Y structure reuse',
+                relation_scope='triple_mpgnn_with_fusion_relation_prior_in_query_x',
+                query_relation_reuse='query-X only: fusion variable Q/K/bias and original variable embedding; query-Y has no relation prior',
+                query_normalization='original multi-head node softmax with original zero-key/zero-value null; no node/variable count means',
+                query_null_source=True, query_empty_sources='original input-query fallback when no legal sources',
+                query_prior='log(2) + logsigmoid(fusion variable score), shared across heads; null prior remains zero',
+                query_prior_initialization='2*g=1 at original g=.5, reproducing original attention at initialization',
+                query_node_gate_reuse=False, query_y_unchanged=True,
                 query_extra_parameters=0, query_extra_loss=False,
                 query_checkpoint=self.query_x.checkpoint_attention,
-                query_implementation='cropped valid columns; receiver chunks; optional score/mask/count recomputation; scalar multi-head edges',
-                attention_layout='variable-local temporal attention; three gated-mean MPGNNs; two gated-mean queries',
+                query_implementation='original chunked SDPA/reference attention; optional prior recomputation inside query-X checkpoint',
+                attention_layout='variable-local temporal attention; original three MPGNNs; original query-Y attention then fusion-relation-guided query-X attention',
                 stop_gradient=False)
         return result

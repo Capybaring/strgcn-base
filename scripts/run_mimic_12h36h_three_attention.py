@@ -80,14 +80,14 @@ def main(aggregation='attention', history_hours=12, forecast_hours=36,
     parser.add_argument('--chunk-size', type=int, help='Optional receiver chunk size for memory control')
     parser.add_argument('--score-budget', type=int, help='Optional per-chunk score/mask element budget')
     parser.add_argument('--no-aggregation-checkpoint', action='store_true')
-    parser.add_argument('--query-aggregation', choices=['node_attention', 'hierarchical_mean'],
-                        default=query_aggregation, help='Variable-first queries share existing MPGNN variable gates')
+    parser.add_argument('--query-aggregation', choices=['node_attention', 'relation_attention'],
+                        default=query_aggregation, help='Original attention; optional fusion variable-relation prior only in query-X')
     parser.add_argument('--max-samples-per-split', type=int)
     parser.add_argument('--small-model', action='store_true')
     parser.add_argument('--plan-only', action='store_true')
     args = parser.parse_args()
-    if args.query_aggregation == 'hierarchical_mean' and aggregation != 'hierarchical_mean':
-        parser.error('Shared hierarchical queries require three hierarchical_mean MPGNNs')
+    if args.query_aggregation == 'relation_attention' and aggregation != 'hierarchical_mean':
+        parser.error('Relation attention requires hierarchical_mean X-Y fusion')
     if len(args.seeds) != len(set(args.seeds)) or any(s < 0 for s in args.seeds):
         parser.error('Seeds must be distinct nonnegative integers')
     if args.profile_steps < 0 or any(v is not None and v < 1 for v in (
@@ -97,7 +97,7 @@ def main(aggregation='attention', history_hours=12, forecast_hours=36,
     modes = ['FullExo', 'NoExo'] if args.compare_exogenous or args.input_mode == 'both' else [args.input_mode]
     tag = 'compare_exogenous' if len(modes) == 2 else args.input_mode
     task = f'{history_hours:g}h{forecast_hours:g}h'
-    version = 'hierarchical_query' if args.query_aggregation == 'hierarchical_mean' else aggregation
+    version = 'relation_attention' if args.query_aggregation == 'relation_attention' else aggregation
     output = (args.output or ROOT/'results'/f'mimic_{task}_temporal_triple_{version}_{tag}'/
         f'{datetime.now():%Y%m%d_%H%M%S}_{os.getpid()}').resolve()
     output.mkdir(parents=True, exist_ok=False)
@@ -127,14 +127,15 @@ def main(aggregation='attention', history_hours=12, forecast_hours=36,
         commit=subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
         working_tree_dirty=bool(subprocess.check_output(['git', 'status', '--porcelain'], cwd=ROOT, text=True)))
     manifest['query_aggregation'] = args.query_aggregation
-    if args.query_aggregation == 'hierarchical_mean':
-        manifest.update(architecture_version='temporal_triple_hierarchical_query_v1',
-            query_relation_reuse='query-Y: within_y; query-X: fusion; original variable Q/K/bias and embeddings',
-            query_normalization='node sigmoid gate then count mean per variable, variable sigmoid gate then count mean across variables',
+    if args.query_aggregation == 'relation_attention':
+        manifest.update(architecture_version='temporal_triple_relation_attention_v1',
+            query_relation_reuse='query-X only: fusion variable Q/K/bias and embeddings; query-Y unchanged',
+            query_normalization='original multi-head node softmax with original null; no hierarchical means',
             query_extra_parameters=0, query_extra_loss=False, stop_gradient=False,
-            query_null_source=False, query_gate_scaling='unscaled sigmoid gates',
-            query_node_gate='original query QK/sqrt(head_dim), changed from softmax to sigmoid',
-            unchanged='data protocol; all three MPGNN operators; forecast loss; query projections, residuals, FFN and prediction head')
+            query_null_source=True, query_y_unchanged=True, query_node_gate_reuse=False,
+            query_prior='log(2*g_uv), g_uv is the existing fusion sigmoid variable gate',
+            query_prior_initialization='2*g=1 at original gate=.5; original attention at initialization',
+            unchanged='data protocol; all three MPGNNs; forecast loss; query-Y; query-X Q/K/V, residual, FFN and prediction head')
     (output/'manifest.json').write_text(json.dumps(manifest, indent=2))
     rows = []
     for seed in args.seeds:

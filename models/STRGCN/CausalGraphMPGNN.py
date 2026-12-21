@@ -34,7 +34,7 @@ class CausalGraphAttention(nn.Module):
         return x.reshape(*x.shape[:2], self.heads, self.head_dim).transpose(1, 2)
 
     def forward(self, query, memory, qt, mt, qvalid, mvalid, qtypes, mtypes,
-                source_static, receiver_static=None):
+                source_static, receiver_static=None, relation=None):
         if not query.shape[1] or not memory.shape[1]:
             return query
         q = self.split(self.q(self.norm(query + qtypes)))
@@ -44,7 +44,10 @@ class CausalGraphAttention(nn.Module):
         k = F.pad(k, (0, 0, 0, 1)); v = F.pad(v, (0, 0, 0, 1))
         rate = F.softplus(self.rate) if self.rate is not None else None
         groups, sources = memory.shape[:2]
-        chunk = min(self.chunk_size, max(1, self.score_budget // max(1, groups*self.heads*(sources+1))))
+        per_receiver = self.heads * (sources+1)
+        if relation is not None:
+            per_receiver += relation[1].shape[0] + sources
+        chunk = min(self.chunk_size, max(1, self.score_budget // max(1, groups*per_receiver)))
         outputs = []
         for start in range(0, query.shape[1], chunk):
             stop = min(start+chunk, query.shape[1])
@@ -57,12 +60,24 @@ class CausalGraphAttention(nn.Module):
                 bias = -rate[None, :, None, None]*age[:, None]
             bias = bias.masked_fill(~legal[:, None], -torch.inf)
             bias = F.pad(bias, (0, 1), value=0.)
-            def attend(qq, kk, vv, mask):
+            def attend(qq, kk, vv, mask, *relation_inputs):
+                if relation_inputs:
+                    vq, vk, variable_bias, source_ids = relation_inputs
+                    variable_score = vq @ vk.T / math.sqrt(vq.shape[-1]) + variable_bias
+                    # Relative prior: the original sigmoid variable gate starts at .5.
+                    # log(2*g) is zero at initialization and stable even for tiny g.
+                    log_prior = math.log(2.) + F.logsigmoid(variable_score)
+                    index = source_ids[:, None, :].expand(-1, vq.shape[1], -1)
+                    log_prior = log_prior.gather(2, index)
+                    mask = mask + F.pad(log_prior[:, None], (0, 1), value=0.)
                 if self.backend == 'sdpa':
                     return F.scaled_dot_product_attention(qq, kk, vv, attn_mask=mask, dropout_p=0.)
                 weights = (qq@kk.transpose(-1, -2)/math.sqrt(self.head_dim)+mask).softmax(-1)
                 return weights@vv
             inputs = (q[:, :, start:stop], k, v, bias)
+            if relation is not None:
+                vq, vk, variable_bias, source_ids = relation
+                inputs += (vq[:, start:stop], vk, variable_bias, source_ids)
             message = checkpoint(attend, *inputs, use_reentrant=False) if (
                 self.checkpoint_attention and self.training and torch.is_grad_enabled()) else attend(*inputs)
             message = message.transpose(1, 2).reshape(groups, stop-start, -1)
