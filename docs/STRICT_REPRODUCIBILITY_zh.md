@@ -4,11 +4,11 @@
 
 ```bash
 TPATCH_DATA_ROOT=/home/ybhuo/hq/STRGCN/data/tpatch-data \
-bash scripts/run_mimic_24h24h_relation_attention.sh \
+bash scripts/run_mimic_24h24h_hierarchical_mean.sh \
   --device cuda:1 --batch-size 32 --epochs 50
 ```
 
-仍为2024–2028五个seed、FullExo与NoExo，共10次。`hierarchical_query`兼容入口及共享MIMIC runner的hierarchical_mean、three_attention入口也默认启用。严格运行的结果目录增加 `_strict`，例如 `results/mimic_24h24h_temporal_triple_relation_attention_strict_compare_exogenous/<时间戳_PID>/`。
+仍为2024–2028五个seed、FullExo与NoExo，共10次。`hierarchical_query`兼容入口及共享MIMIC runner的hierarchical_mean、three_attention入口也默认启用。严格运行的结果目录增加 `_strict`，例如 `results/mimic_24h24h_temporal_triple_hierarchical_mean_strict_compare_exogenous/<时间戳_PID>/`。
 
 ## 实际启用的设置
 
@@ -43,7 +43,7 @@ bash scripts/run_mimic_24h24h_relation_attention.sh \
 ```bash
 for repeat in 1 2; do
   TPATCH_DATA_ROOT=/home/ybhuo/hq/STRGCN/data/tpatch-data \
-  bash scripts/run_mimic_24h24h_relation_attention.sh \
+  bash scripts/run_mimic_24h24h_hierarchical_mean.sh \
     --device cuda:1 --batch-size 32 --epochs 3 --seeds 2024
 done
 ```

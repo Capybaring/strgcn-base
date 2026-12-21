@@ -4,9 +4,7 @@
 
 当前MIMIC入口默认启用严格可复现设置：训练/验证/测试使用确定性算法，加载器随机流独立，并记录实际环境、源码与最佳权重指纹。模型结构不变；结果目录带`_strict`。[严格复现与重复检查](docs/STRICT_REPRODUCIBILITY_zh.md)。
 
-仅外生查询复用融合关系的 attention 版 TemporalTripleMPGNN，MIMIC 24→24：
-`bash scripts/run_mimic_24h24h_relation_attention.sh --device cuda:0 --batch-size 32 --epochs 50`。
-先用原 attention 查询历史Y，再用共享X→Y变量关系引导外生attention；已撤销两级均值查询。默认五个 seed 的 FullExo／NoExo 共10次，无新增参数或损失，详见 [公式与对照说明](docs/MIMIC_24H24H_RELATION_ATTENTION_zh.md)。旧 hierarchical_query 入口也已转到此版本。
+当前版本已撤销外生查询中的结构参考：三路 MPGNN 保留变量门控、状态与时间差节点门控及两级均值；先查询历史 Y，再以原始 attention 查询可用 X，查询不再复用融合门控。旧 relation_attention 和 hierarchical_query 脚本兼容运行此版本；旧 `--query-aggregation relation_attention` 参数需要删除或改为 `node_attention`。
 
 MIMIC 24小时历史→24小时预测，仅当前三路分层门控均值 TemporalTripleMPGNN：
 `bash scripts/run_mimic_24h24h_hierarchical_mean.sh --device cuda:0 --batch-size 32 --epochs 50`。

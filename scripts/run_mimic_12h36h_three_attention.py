@@ -84,16 +84,14 @@ def main(aggregation='attention', history_hours=12, forecast_hours=36,
     parser.add_argument('--chunk-size', type=int, help='Optional receiver chunk size for memory control')
     parser.add_argument('--score-budget', type=int, help='Optional per-chunk score/mask element budget')
     parser.add_argument('--no-aggregation-checkpoint', action='store_true')
-    parser.add_argument('--query-aggregation', choices=['node_attention', 'relation_attention'],
-                        default=query_aggregation, help='Original attention; optional fusion variable-relation prior only in query-X')
+    parser.add_argument('--query-aggregation', choices=['node_attention'],
+                        default=query_aggregation, help='Original Y then X attention; no fusion relation reuse')
     parser.add_argument('--max-samples-per-split', type=int)
     parser.add_argument('--small-model', action='store_true')
     parser.add_argument('--plan-only', action='store_true')
     parser.add_argument('--strict-reproducibility', action=argparse.BooleanOptionalAction, default=True,
                         help='Default on: strict deterministic training, validation and test; unsupported kernels fail')
     args = parser.parse_args()
-    if args.query_aggregation == 'relation_attention' and aggregation != 'hierarchical_mean':
-        parser.error('Relation attention requires hierarchical_mean X-Y fusion')
     if len(args.seeds) != len(set(args.seeds)) or any(s < 0 for s in args.seeds):
         parser.error('Seeds must be distinct nonnegative integers')
     if args.strict_reproducibility and any(s >= 2**32 for s in args.seeds):
@@ -105,7 +103,7 @@ def main(aggregation='attention', history_hours=12, forecast_hours=36,
     modes = ['FullExo', 'NoExo'] if args.compare_exogenous or args.input_mode == 'both' else [args.input_mode]
     tag = 'compare_exogenous' if len(modes) == 2 else args.input_mode
     task = f'{history_hours:g}h{forecast_hours:g}h'
-    version = 'relation_attention' if args.query_aggregation == 'relation_attention' else aggregation
+    version = aggregation
     if args.strict_reproducibility:
         version += '_strict'
     output = (args.output or ROOT/'results'/f'mimic_{task}_temporal_triple_{version}_{tag}'/
@@ -147,15 +145,10 @@ def main(aggregation='attention', history_hours=12, forecast_hours=36,
             for s in args.seeds} if args.strict_reproducibility else None,
         runtime_file='seed_<seed>/<mode>/mimic/results/reproducibility.json',
         scope='same source/data/configuration/software/hardware; single-process training')
-    if args.query_aggregation == 'relation_attention':
-        manifest.update(architecture_version='temporal_triple_relation_attention_v1',
-            query_relation_reuse='query-X only: fusion variable Q/K/bias and embeddings; query-Y unchanged',
-            query_normalization='original multi-head node softmax with original null; no hierarchical means',
-            query_extra_parameters=0, query_extra_loss=False, stop_gradient=False,
-            query_null_source=True, query_y_unchanged=True, query_node_gate_reuse=False,
-            query_prior='log(2*g_uv), g_uv is the existing fusion sigmoid variable gate',
-            query_prior_initialization='2*g=1 at original gate=.5; original attention at initialization',
-            unchanged='data protocol; all three MPGNNs; forecast loss; query-Y; query-X Q/K/V, residual, FFN and prediction head')
+    manifest.update(query_relation_reuse=False,
+        query_normalization='original multi-head node softmax with original null',
+        query_null_source=True, query_y_unchanged=True, query_node_gate_reuse=False,
+        query_extra_parameters=0, query_extra_loss=False)
     (output/'manifest.json').write_text(json.dumps(manifest, indent=2))
     rows = []
     for seed in args.seeds:
