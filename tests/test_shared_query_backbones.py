@@ -51,7 +51,8 @@ def test_exact_head_structure_weights_and_no_discarded_prediction_heads(backbone
         assert a.keys()==b.keys()
         assert all(torch.equal(a[key],b[key]) for key in a)
     assert type(m.query_x) is type(m.query_y) is CausalGraphAttention
-    assert not hasattr(m,'auxiliary_loss') and not hasattr(m,'fusion')
+    assert not hasattr(m,'fusion')
+    if backbone!='mtan':assert m.auxiliary_loss().item()==0.
     assert not hasattr(m.core,'decoder') if backbone!='mtan' else not hasattr(m.core.decoder,'z0_to_obs')
 
 
@@ -81,7 +82,9 @@ def test_one_native_encoding_batch_labels_padding_and_real_gradients(backbone,mo
     assert any(p.grad is not None and p.grad.abs().sum()>0 for p in m.core.parameters())
     p=m.protocol()
     assert p['backbone_evaluations_per_batch']==1 and p['mpgnn_operator_count']==0
-    assert not p['feature_prefix_causal'] and not p['auxiliary_loss']
+    assert not p['feature_prefix_causal']
+    assert p['auxiliary_loss']==(backbone=='mtan')
+    assert p['native_kl_weight']==(.001 if backbone=='mtan' else 0.)
 
 
 @pytest.mark.parametrize('backbone',['tpatchgnn','hipatch','mtan'])
@@ -118,6 +121,8 @@ def test_configs_unify_data_training_and_heads_while_preserving_backbone_boundar
             assert configs[0]['data_config']['data_processor_params']['selected_blocks']==[0,2,4,5,7,9]
         assert configs[-1]['model_config']['model_params']['within_aggregation']=='hierarchical_mean'
         assert all(c['model_config']['model_name']=='BackboneQueryForecast' for c in configs[:3])
+        assert configs[2]['model_config']['model_params']['kl_weight']==.001
+        assert all('kl_weight' not in c['model_config']['model_params'] for c in (configs[0],configs[1],configs[3]))
 
 
 def test_default_plan_has_eighty_full_exo_runs(tmp_path):
@@ -127,6 +132,8 @@ def test_default_plan_has_eighty_full_exo_runs(tmp_path):
     assert result.returncode==0,result.stdout+result.stderr
     manifest=json.loads((out/'manifest.json').read_text())
     assert manifest['total_runs']==80 and manifest['input_mode']=='FullExo'
+    assert manifest['protocol']=='shared_query_backbones_v2_native_kl'
+    assert manifest['mtan_kl_weight_by_dataset']==dict.fromkeys(DATASETS,.001)
     assert manifest['tasks']['mimic']==[24,24]
     assert len(list(out.glob('seed_*/*/*/config.yaml')))==80
     for path in out.glob('seed_*/*/*/config.yaml'):
@@ -174,6 +181,8 @@ def test_actual_sixteen_train_valid_test_runs_share_labels_and_repeat_native_tes
         for path in dirs:
             protocol=json.loads((path/'metrics.json').read_text())['protocol']['graph_operator']
             assert protocol['query_aggregation']=='node_attention' and not protocol['query_relation_reuse']
+            if path.parent.name=='mtan':
+                assert protocol['native_kl_weight']==.001 and protocol['auxiliary_loss']
     repeat=tmp_path/'repeat'
     result=subprocess.run(common+['--output',str(repeat),'--datasets','mimic','--models','tpatchgnn','hipatch','mtan'],
         cwd=ROOT,capture_output=True,text=True,timeout=180)
@@ -216,3 +225,55 @@ def test_native_packing_preserves_batch_and_observation_permutation(backbone):
     perm=torch.randperm(b['batch_value'].shape[1])
     shuffled={k:v[:,perm] for k,v in b.items()}
     torch.testing.assert_close(m(**shuffled),single[:,perm],rtol=1e-5,atol=1e-6)
+
+
+def test_mtan_kl_matches_native_distribution_and_trains_only_encoder():
+    m=model('mtan').train()
+    with pytest.raises(RuntimeError,match='must run forward'):m.auxiliary_loss()
+    captured=[]
+    hook=m.core.encoder.register_forward_hook(lambda module,args,out:captured.append(out))
+    m(**batch());hook.remove()
+    mu,logvar=captured[0].split(m.core.latent_dim,-1)
+    q=torch.distributions.Normal(mu,(.5*logvar).exp())
+    prior=torch.distributions.Normal(torch.zeros_like(mu),torch.ones_like(mu))
+    expected=torch.distributions.kl_divergence(q,prior).sum(-1).mean()
+    torch.testing.assert_close(m.core.kl,expected)
+    torch.testing.assert_close(m.auxiliary_loss(),.001*expected)
+    m.auxiliary_loss().backward()
+    assert any(p.grad is not None and p.grad.abs().sum()>0 for p in m.core.encoder.parameters())
+    assert all(p.grad is None for module in (m.query_y,m.query_x,m.readout,m.core.decoder) for p in module.parameters())
+
+
+@pytest.mark.parametrize('weight',[-.1,float('nan'),float('inf'),True])
+def test_invalid_kl_coefficients_are_rejected(weight):
+    with pytest.raises(ValueError,match='kl_weight'):model('mtan',kl_weight=weight)
+
+
+def test_mtan_empty_batch_does_not_reuse_previous_kl():
+    m=model('mtan').eval();m(**batch())
+    assert m.auxiliary_loss()>0
+    empty=batch();empty['batch_pad_mask'].zero_()
+    m(**empty)
+    assert m.auxiliary_loss()==0
+
+
+def test_actual_trainer_adds_native_kl_to_prediction_loss(tmp_path):
+    from trainers.TPatchForecastTrainer import TPatchForecastTrainer
+    from utils.tpatch_evaluation import variable_macro_loss
+    m=model('mtan').train();reference=copy.deepcopy(m);b=batch()
+    b['batch_value']=b['batch_value']/1000.  # Inputs and labels are MinMax-scaled in the experiment.
+    rng=torch.get_rng_state()
+    pred=reference(**b).squeeze(-1)
+    forecast=variable_macro_loss(pred,b['batch_value'],b['batch_pred_mask'].bool() & b['batch_pad_mask'].bool(),b['batch_var_idx'],4)
+    expected=forecast+reference.auxiliary_loss()
+    expected.backward()
+    torch.set_rng_state(rng)
+    trainer=TPatchForecastTrainer(model=m,optimizer=torch.optim.SGD(m.parameters(),lr=0.),scheduler=None,scaler=None,
+        model_save_dir_path=str(tmp_path),result_save_dir_path=str(tmp_path),max_epoch_num=1,
+        do_inverse_scaling=False,global_args=dict(num_of_vals=4))
+    actual=trainer.train_one_epoch([b])
+    assert actual==pytest.approx(expected.item(),rel=1e-7)
+    assert actual>forecast.item()
+    for (name,p),(_,q) in zip(m.named_parameters(),reference.named_parameters()):
+        if p.grad is None:assert q.grad is None
+        else:torch.testing.assert_close(p.grad,q.grad,msg=name)

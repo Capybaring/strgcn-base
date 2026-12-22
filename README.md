@@ -4,7 +4,7 @@
 
 四个 backbone 共用当前模型的两阶段查询 attention 和预测 MLP，仅 FullExo：
 `python scripts/run_shared_query_backbones.py --device cuda:1 --batch-size 32 --epochs 50`。
-默认 PhysioNet、MIMIC（24→24）、DIST 六块、随机丢弃 GHL，五 seed，含自己的模型共80次。数据/标签/损失/训练设置及查询头初始化统一；三个基线不加三路MPGNN。按实验约定允许backbone间接信息路径，仅约束查询直接读边。mTAN本组取消KL项以统一损失。详见[数据位置、实验边界和命令](docs/SHARED_QUERY_BACKBONES_zh.md)。
+默认 PhysioNet、MIMIC（24→24）、DIST 六块、随机丢弃 GHL，五 seed，含自己的模型共80次。数据/标签/预测损失/优化设置及查询头初始化统一；三个基线不加三路MPGNN。按实验约定允许backbone间接信息路径，仅约束查询直接读边。mTAN保留原生KL正则（系数0.001），总损失为预测MSE+加权KL。详见[数据位置、实验边界和命令](docs/SHARED_QUERY_BACKBONES_zh.md)。
 
 当前MIMIC入口默认启用严格可复现设置：训练/验证/测试使用确定性算法，加载器随机流独立，并记录实际环境、源码与最佳权重指纹。模型结构不变；结果目录带`_strict`。[严格复现与重复检查](docs/STRICT_REPRODUCIBILITY_zh.md)。
 

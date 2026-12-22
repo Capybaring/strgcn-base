@@ -3,6 +3,7 @@
 import argparse
 import csv
 from datetime import datetime
+from functools import lru_cache
 import json
 import os
 from pathlib import Path
@@ -26,6 +27,11 @@ TASKS=dict(physionet=(24,24),mimic=(24,24),dist=(600,150),ghl=(60,15))
 def read_config(model,dataset):
     suffix=f'tpatch/{dataset}' if dataset in ('mimic','physionet') else f'processed/{dataset.upper()}'
     return yaml.safe_load((ROOT/f'config/{model}/{suffix}.yaml').read_text())
+
+
+@lru_cache(maxsize=None)
+def native_kl_weight(dataset):
+    return float(read_config(NATIVE_NAMES['mtan'],dataset)['model_config']['model_params'].get('kl_weight',.001))
 
 
 def build_config(args, model, dataset, seed):
@@ -67,6 +73,7 @@ def build_config(args, model, dataset, seed):
         patch=native['data_config']['dataset_params']['patch_size']
         config['model_config']['model_name']='BackboneQueryForecast'
         params.update(backbone=model,backbone_params=native_params,patch_fraction=patch/(history+forecast))
+        if model=='mtan':params['kl_weight']=native_kl_weight(dataset)
     tc=config['train_config']
     tc.update(batch_size=args.batch_size,random_seed=seed,device=args.device,load_checkpoint=False,
         strict_reproducibility=True,shared_query_head_seed=seed,
@@ -85,7 +92,8 @@ def summarize(out,rows,args):
             complete={r['seed'] for r in good}==set(args.seeds)
             row=dict(model=model,dataset=dataset,input_mode='FullExo',history=TASKS[dataset][0],forecast=TASKS[dataset][1],
                 expected_seeds=args.seeds,completed_seeds=[r['seed'] for r in good],complete=complete,
-                query_aggregation='node_attention',query_relation_reuse=False)
+                query_aggregation='node_attention',query_relation_reuse=False,
+                native_kl_weight=native_kl_weight(dataset) if model=='mtan' else 0.)
             for metric in ('mse','mae'):
                 values=[r[metric] for r in good]
                 # Never report a partial-seed average as the formal result.
@@ -127,12 +135,13 @@ def main(argv=None):
         p.error('Numeric limits must be positive')
     out=(args.output or ROOT/'results/shared_query_backbones'/f'{datetime.now():%Y%m%d_%H%M%S}_{os.getpid()}').resolve()
     out.mkdir(parents=True,exist_ok=False)
-    manifest=dict(protocol='shared_query_backbones_v1',models=args.models,datasets=args.datasets,seeds=args.seeds,
+    manifest=dict(protocol='shared_query_backbones_v2_native_kl',models=args.models,datasets=args.datasets,seeds=args.seeds,
         input_mode='FullExo',tasks={d:TASKS[d] for d in args.datasets},batch_size=args.batch_size,
         epochs=args.epochs,total_runs=len(args.models)*len(args.datasets)*len(args.seeds),
         strict_reproducibility=True,shared_head_initialization='same seed and parameters for variable/type embeddings, query-Y, query-X and readout',
         backbone_information_paths='indirect paths allowed; only direct query edges have source_time <= query_time',
-        labels='original observed future Y only; no interpolation',loss='variable-macro masked MSE; no KL or other auxiliary loss',
+        labels='original observed future Y only; no interpolation',loss='common variable-macro masked MSE; mTAN additionally retains native KL',
+        mtan_kl_weight_by_dataset={d:native_kl_weight(d) for d in args.datasets} if 'mtan' in args.models else {},
         normalization='medical: existing train+valid seen-record MinMax; industrial: training-only MinMax',
         training=dict(optimizer='Adam',lr=.003,weight_decay=0.,scheduler='StepLR(10,.5)',early_stop_patience=5),
         dist_selected_blocks=args.dist_selected_blocks,ghl_input=str(args.ghl_data.resolve()),

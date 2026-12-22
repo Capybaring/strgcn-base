@@ -22,9 +22,9 @@
 | DIST | 600秒→150秒 | 10块中选择0、2、4、5、7、9，块内60%/20%/20% |
 | GHL | 60秒→15秒 | 已随机丢弃的 NPZ，10块，块内60%/20%/20% |
 
-医疗保留现有 seen-record（训练+验证记录）MinMax；工业只用训练集 MinMax。训练统一为逐变量 masked MSE、Adam(lr=0.003, weight_decay=0)、StepLR(step_size=10, gamma=0.5)、batch=32、最大50轮、验证MSE早停patience=5、关闭autocast，并开启严格可复现。共用解码器宽度D=32、4头、dropout=0.1；同一seed的变量/类型嵌入、两次attention和预测MLP使用相同初始权重。初始化使用独立CPU随机流，不扰动backbone随机流。
+医疗保留现有 seen-record（训练+验证记录）MinMax；工业只用训练集 MinMax。预测损失统一为逐变量 masked MSE；优化设置统一为Adam(lr=0.003, weight_decay=0)、StepLR(step_size=10, gamma=0.5)、batch=32、最大50轮、验证MSE早停patience=5、关闭autocast，并开启严格可复现。共用解码器宽度D=32、4头、dropout=0.1；同一seed的变量/类型嵌入、两次attention和预测MLP使用相同初始权重。初始化使用独立CPU随机流，不扰动backbone随机流。
 
-**为统一目标，mTAN 不再加 KL 辅助损失**，训练仍使用原重参数化采样，评估使用后验均值。原 mTAN 完整模型入口及其 KL 设置不变。原生网络内部的 dropout、头数等仍由各自 backbone 配置决定。Hi-Patch 在这组入口中用等价的原生 PyTorch 求和归约，避免可选 torch_scatter/PyG 外部 CUDA 归约绕过严格确定性设置；旧入口的默认归约方式不变。
+**mTAN 保留原生 KL 正则**，系数读取原模型配置，当前四数据集均为0.001。总损失为 `forecast_MSE + 0.001 * KL(q||N(0,I))`；KL沿潜变量维求和，再对batch与参考时间点求均值，与原 `MTANCore` 一致，不停止梯度。训练继续使用原重参数化采样，评估使用后验均值；验证/测试仍只报告预测MSE/MAE。其它backbone不加KL。这里统一的是预测损失、解码器和优化设置，保留backbone自身训练机制，总损失不宣称完全一致。原 mTAN 完整模型入口及其 KL 设置不变。原生网络内部的 dropout、头数等仍由各自 backbone 配置决定。Hi-Patch 在这组入口中用等价的原生 PyTorch 求和归约，避免可选 torch_scatter/PyG 外部 CUDA 归约绕过严格确定性设置；旧入口的默认归约方式不变。
 
 ## 时间约束的边界
 
@@ -59,5 +59,7 @@ python -u scripts/run_shared_query_backbones.py \
 默认四个 backbone × 四数据集 × 五个seed × FullExo，共80次顺序训练。包含自己的模型重跑，以保证共用头初始化和实验协议一致。若只跑三个基线，在命令后增加 `--models tpatchgnn hipatch mtan`，共60次。旧结果不能直接当作本组受控实验的对应项。
 
 加 `--plan-only` 只生成配置。`--max-samples-per-split 1 --small-model --epochs 1` 仅用于功能检查，不能作为正式实验。
+
+当前 manifest 的协议标识为 `shared_query_backbones_v2_native_kl`，配置、metrics与汇总均记录实际KL系数；与此前取消KL的结果分开保存，不混合求平均。运行命令保持不变。
 
 输出在 `results/shared_query_backbones/<时间戳_PID>/seed_<seed>/<dataset>/<model>/`。每次保留配置、日志、最佳权重、原始查询位置的预测与标签、metrics及严格复现指纹。根目录提供 runs 与 JSON/CSV 汇总；缺 seed 的组合 `complete=false`，均值留空。一次训练失败会停止队列，避免继续输出不完整对照。

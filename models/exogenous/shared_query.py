@@ -12,16 +12,19 @@ from models.STRGCN.CausalGraphMPGNN import CausalGraphMPGNN
 
 
 class BackboneQueryForecast(CausalGraphMPGNN):
-    def __init__(self, *, backbone, backbone_params=None, patch_fraction=1/6, **kwargs):
+    def __init__(self, *, backbone, backbone_params=None, patch_fraction=1/6, kl_weight=0.001, **kwargs):
         if backbone not in ('tpatchgnn', 'hipatch', 'mtan'):
             raise ValueError('Expected tpatchgnn, hipatch or mtan backbone')
         if not math.isfinite(patch_fraction) or not 0 < patch_fraction <= .5:
             raise ValueError('patch_fraction must be in (0,.5]')
+        if isinstance(kl_weight,bool) or not math.isfinite(kl_weight) or kl_weight < 0:
+            raise ValueError('kl_weight must be finite and nonnegative')
         for option in ('use_dcf_lag','use_time_decay'):
             if kwargs.pop(option,False):
                 raise ValueError('Shared query experiments require DCF and time decay off')
         super().__init__(use_dcf_lag=False, use_time_decay=False, **kwargs)
         self.backbone = backbone
+        self.kl_weight = float(kl_weight) if backbone == 'mtan' else 0.
         self.patch_fraction = patch_fraction
         self.npatch = math.ceil(1/patch_fraction)
         # These belong to the replaced backbone, not the shared query head.
@@ -72,6 +75,8 @@ class BackboneQueryForecast(CausalGraphMPGNN):
                     observations[row//2].append((tm[row][slot], vm[row][slot], pos))
                     positions.append(pos); batches.append(row//2); ids.append(vm[row][slot])
         if not positions:
+            if self.backbone == 'mtan':
+                self.core.kl = values.new_zeros(())
             return h.new_zeros(h.shape)
         device = values.device
         ix = torch.tensor(positions, device=device)
@@ -140,6 +145,16 @@ class BackboneQueryForecast(CausalGraphMPGNN):
         # MPGNN and no extra output-level X fusion are added to the baselines.
         return hy,hx
 
+    def auxiliary_loss(self):
+        """Keep the native mTAN variational regularizer; other encoders add zero."""
+        if self.backbone != 'mtan':
+            return self.variable.weight.new_zeros(())
+        if self.core.kl is None:
+            raise RuntimeError('mTAN must run forward before requesting its KL loss')
+        if self.kl_weight == 0:
+            return self.core.kl.new_zeros(())
+        return self.kl_weight*self.core.kl
+
     def protocol(self):
         return dict(architecture=f'{self.backbone} + shared Y-then-X attention + shared prediction MLP',
             backbone=self.backbone, relation_scope='native_backbone_shared_query_head',
@@ -155,7 +170,10 @@ class BackboneQueryForecast(CausalGraphMPGNN):
             patch_count=self.npatch if self.backbone!='mtan' else None,
             mtan_latent='native reparameterized sample in training; posterior mean in eval' if self.backbone=='mtan' else None,
             native_reductions='torch-native sum; obey strict deterministic algorithms' if self.backbone=='hipatch' else 'native torch',
-            auxiliary_loss=False, native_kl_weight=0, forecast_loss='common variable-macro masked MSE',
+            auxiliary_loss=self.backbone=='mtan' and self.kl_weight>0, native_kl_weight=self.kl_weight,
+            native_kl_reduction='sum over latent dimensions; mean over batch and reference times' if self.backbone=='mtan' else None,
+            training_objective='variable-macro masked MSE + kl_weight * native KL(q||N(0,I))' if self.backbone=='mtan' else 'variable-macro masked MSE',
+            forecast_loss='common variable-macro masked MSE',
             original_output_head=False, mpgnn_operator_count=0,
             parameter_count=sum(p.numel() for p in self.parameters()))
 
