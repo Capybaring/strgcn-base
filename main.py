@@ -78,7 +78,7 @@ def main(args):
     if strict and args.distributed:
         raise ValueError('Strict reproducibility currently supports single-process training only')
     train_config['strict_reproducibility'] = strict
-    if model_config['model_name'] in ('JointGraphTransformer', 'DecayMPGNN', 'CausalGraphMPGNN', 'TripleMPGNN', 'TTCNMPGNN', 'TemporalAttentionMPGNN', 'TemporalTripleMPGNN', 'TemporalJointMPGNN') and not model_config['model_params'].get('include_future_x', True):
+    if model_config['model_name'] in ('JointGraphTransformer', 'DecayMPGNN', 'CausalGraphMPGNN', 'TripleMPGNN', 'TTCNMPGNN', 'TemporalAttentionMPGNN', 'TemporalTripleMPGNN', 'TemporalJointMPGNN', 'BackboneQueryForecast') and not model_config['model_params'].get('include_future_x', True):
         # History-only/legacy ablations must not expose real future covariates.
         data_config['dataset_params'] = dict(
             data_config.get('dataset_params', {}), known_future_exogenous_var_ids=[])
@@ -222,7 +222,7 @@ def main(args):
             seen_data = train_data
         # t-PatchGNN uses seen records; existing DAG protocols retain train-only fitting.
         scaler.fit(seen_data if scaler_name == 'TPatchInputScaler' else (
-            train_data if model_config['model_name'] in ('ExEn', 'STRGCNDirect', 'ExEnAligned', 'ExEnGraphTransformer', 'JointGraphTransformer', 'DecayMPGNN', 'CausalGraphMPGNN', 'TripleMPGNN', 'TTCNMPGNN', 'TemporalAttentionMPGNN', 'TemporalTripleMPGNN', 'TemporalJointMPGNN') or data_config['dataset_name'] == 'RegularGridDataset' else seen_data))
+            train_data if model_config['model_name'] in ('ExEn', 'STRGCNDirect', 'ExEnAligned', 'ExEnGraphTransformer', 'JointGraphTransformer', 'DecayMPGNN', 'CausalGraphMPGNN', 'TripleMPGNN', 'TTCNMPGNN', 'TemporalAttentionMPGNN', 'TemporalTripleMPGNN', 'TemporalJointMPGNN', 'BackboneQueryForecast') or data_config['dataset_name'] == 'RegularGridDataset' else seen_data))
         # save scaler
         scaler.save(os.path.join(model_save_dir_path, "scaler"))
 
@@ -324,20 +324,20 @@ def main(args):
     # ------------------------- Model ---------------------------
 
     # Baseline metadata comes from the data protocol, never inferred from values.
-    if model_config['model_name'] in ('DecayMPGNN', 'CausalGraphMPGNN', 'TripleMPGNN', 'TTCNMPGNN', 'TemporalAttentionMPGNN', 'TemporalTripleMPGNN', 'TemporalJointMPGNN'):
+    if model_config['model_name'] in ('DecayMPGNN', 'CausalGraphMPGNN', 'TripleMPGNN', 'TTCNMPGNN', 'TemporalAttentionMPGNN', 'TemporalTripleMPGNN', 'TemporalJointMPGNN', 'BackboneQueryForecast'):
         global_args['static_var_indices'] = list(getattr(train_dataset, 'packet', {}).get('baseline_ids', []))
 
     # model
     model_class = getattr(sys.modules["models"], model_config["model_name"])
+    model = model_class(**model_config["model_params"], global_args=global_args)
+    if 'shared_query_head_seed' in train_config:
+        from models.exogenous.shared_query import initialize_shared_query_head
+        initialize_shared_query_head(model, train_config['shared_query_head_seed'])
     if args.distributed:
-        model = model_class(**model_config["model_params"], global_args=global_args).to(
-            torch.device("cuda", rank)
-        )
+        model = model.to(torch.device("cuda", rank))
         model = torch.nn.parallel.DistributedDataParallel(model, device_ids=[rank])
     else:
-        model = model_class(**model_config["model_params"], global_args=global_args).to(
-            device
-        )
+        model = model.to(device)
 
     # ------------------------- Trainer -------------------------
     # only train the parameters that require grad
@@ -423,7 +423,7 @@ def main(args):
         # save y_pred, y_true to self.result_save_dir/y_pred.npy, y_true.npy
         np.save(os.path.join(result_save_dir_path, "test_y_pred.npy"), y_pred)
         np.save(os.path.join(result_save_dir_path, "test_y_true.npy"), y_true)
-        if data_config["dataset_name"] in ("RegularGridDataset", "PreparedLinearDataset") or model_config["model_name"] in ("ExEn", "STRGCNDirect", "ExEnAligned", "ExEnGraphTransformer", "JointGraphTransformer", "DecayMPGNN", "CausalGraphMPGNN", "TripleMPGNN", "TTCNMPGNN", "TemporalAttentionMPGNN", "TemporalTripleMPGNN", "TemporalJointMPGNN", "TPatchGNNFusion", "HiPatchFusion", "TPatchQueryFusion", "HiPatchQueryFusion", "MTANQueryFusion"):
+        if data_config["dataset_name"] in ("RegularGridDataset", "PreparedLinearDataset") or model_config["model_name"] in ("ExEn", "STRGCNDirect", "ExEnAligned", "ExEnGraphTransformer", "JointGraphTransformer", "DecayMPGNN", "CausalGraphMPGNN", "TripleMPGNN", "TTCNMPGNN", "TemporalAttentionMPGNN", "TemporalTripleMPGNN", "TemporalJointMPGNN", "BackboneQueryForecast", "TPatchGNNFusion", "HiPatchFusion", "TPatchQueryFusion", "HiPatchQueryFusion", "MTANQueryFusion"):
             np.save(os.path.join(result_save_dir_path, "test_y_mask.npy"), trainer.last_eval_mask)
             np.save(os.path.join(result_save_dir_path, "test_var_idx.npy"), trainer.last_eval_var_idx)
         if evaluation_scaler is not None:
@@ -496,11 +496,11 @@ def main(args):
                     within_endogenous=p.get('within_endogenous',True),
                     empty_neighborhood='residual_and_FFN',bias_implementation='augmented_QK',
                     parameter_count=sum(param.numel() for param in model.parameters()))
-            if model_config['model_name'] in ('DecayMPGNN', 'CausalGraphMPGNN', 'TripleMPGNN', 'TTCNMPGNN', 'TemporalAttentionMPGNN', 'TemporalTripleMPGNN', 'TemporalJointMPGNN'):
+            if model_config['model_name'] in ('DecayMPGNN', 'CausalGraphMPGNN', 'TripleMPGNN', 'TTCNMPGNN', 'TemporalAttentionMPGNN', 'TemporalTripleMPGNN', 'TemporalJointMPGNN', 'BackboneQueryForecast'):
                 protocol['graph_operator'] = model.protocol()
                 protocol['relation_scope'] = ('variable_temporal_attention_then_joint_all_variable_mean_mpgnn'
                     if model_config['model_name'] == 'TemporalJointMPGNN' else protocol['graph_operator']['relation_scope']
-                    if model_config['model_name'] == 'TemporalTripleMPGNN' else 'variable_local_temporal_attention_late_identity_mean_x_to_y_fusion'
+                    if model_config['model_name'] in ('TemporalTripleMPGNN','BackboneQueryForecast') else 'variable_local_temporal_attention_late_identity_mean_x_to_y_fusion'
                     if model_config['model_name'] == 'TemporalAttentionMPGNN' else 'causal_point_ttcn_with_mean_historical_x_to_y_fusion'
                     if model_config['model_name'] == 'TTCNMPGNN' else 'triple_causal_mpgnn_with_directed_historical_x_to_y_fusion'
                     if model_config['model_name'] == 'TripleMPGNN' else
@@ -593,11 +593,11 @@ def main(args):
                     exogenous_var_ids=packet['role_exogenous_ids'],
                     known_future_exogenous_var_ids=[],
                 )
-            if model_config['model_name'] in ('DecayMPGNN', 'CausalGraphMPGNN', 'TripleMPGNN', 'TTCNMPGNN', 'TemporalAttentionMPGNN', 'TemporalTripleMPGNN', 'TemporalJointMPGNN'):
+            if model_config['model_name'] in ('DecayMPGNN', 'CausalGraphMPGNN', 'TripleMPGNN', 'TTCNMPGNN', 'TemporalAttentionMPGNN', 'TemporalTripleMPGNN', 'TemporalJointMPGNN', 'BackboneQueryForecast'):
                 protocol['graph_operator'] = model.protocol()
                 protocol['relation_scope'] = ('variable_temporal_attention_then_joint_all_variable_mean_mpgnn'
                     if model_config['model_name'] == 'TemporalJointMPGNN' else protocol['graph_operator']['relation_scope']
-                    if model_config['model_name'] == 'TemporalTripleMPGNN' else 'variable_local_temporal_attention_late_identity_mean_x_to_y_fusion'
+                    if model_config['model_name'] in ('TemporalTripleMPGNN','BackboneQueryForecast') else 'variable_local_temporal_attention_late_identity_mean_x_to_y_fusion'
                     if model_config['model_name'] == 'TemporalAttentionMPGNN' else 'causal_point_ttcn_with_mean_historical_x_to_y_fusion'
                     if model_config['model_name'] == 'TTCNMPGNN' else 'triple_causal_mpgnn_with_directed_historical_x_to_y_fusion'
                     if model_config['model_name'] == 'TripleMPGNN' else

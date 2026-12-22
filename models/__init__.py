@@ -21,6 +21,9 @@ def __getattr__(name):
     if name in ('GraFITiQueryFusion', 'CRUQueryFusion', 'LatentODEQueryFusion'):
         from .exogenous import irregular_adapters
         return getattr(irregular_adapters, name)
+    if name == 'BackboneQueryForecast':
+        from .exogenous.shared_query import BackboneQueryForecast
+        return BackboneQueryForecast
     if name == 'MTANQueryFusion':
         from .exogenous.mtan_adapter import MTANQueryFusion
         return MTANQueryFusion

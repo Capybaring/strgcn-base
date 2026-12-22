@@ -20,13 +20,14 @@
       "commit": "ae3cb7c672e045db4b11085251a60b0c33b8d0db",
       "path": "Hi-Patch/model/hipatch.py",
       "original_sha256": "075e8c8d2d61e4034f6db35622d70caaac5b261feceda39088aae98b6fce61f0",
-      "adapted_sha256": "47c4a2a7a3577031e65ac8b6e4349cae92024a9e40959f52385771ff8df333b9",
+      "adapted_sha256": "629b222fab41d8ed2f1aa716cdedacda97f07e53696105fbea715495d12dcafa",
       "changes": [
         "Prefer original PyG/scatter backend when installed; sum-aggregation compatibility fallback otherwise",
         "Return empty messages for an empty graph softmax",
         "Preserve B,N,H dimensions when B=1 (original unconstrained squeeze removes them)",
         "Remove upstream trailing whitespace",
-        "Expose unchanged pre-decoder features via encode_queries; forecasting delegates to it"
+        "Expose unchanged pre-decoder features via encode_queries; forecasting delegates to it",
+        "Optional torch-native sum reductions for strict shared-query experiments; default upstream/fallback dispatch unchanged"
       ]
     }
   ],

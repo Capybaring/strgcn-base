@@ -20,13 +20,16 @@ except ImportError:
     from .compat import maybe_num_nodes
 
 # Custom softmax function for handling node-wise softmax over a graph structure
-def softmax(src, index):
+def softmax(src, index, torch_reductions=False):
     if src.numel() == 0:
         return src
     N = maybe_num_nodes(index)
     global_out = src - src.max()    # Global max normalization
     global_out = global_out.exp()
-    global_out_sum = scatter(global_out, index, dim=0, dim_size=N, reduce='sum')[index]
+    if torch_reductions:
+        global_out_sum = global_out.new_zeros((N,)+global_out.shape[1:]).index_add(0,index,global_out)[index]
+    else:
+        global_out_sum = scatter(global_out, index, dim=0, dim_size=N, reduce='sum')[index]
     c =  global_out / (global_out_sum + 1e-16)
     return c
 
@@ -74,7 +77,11 @@ class Intra_Inter_Patch_Graph_Layer(MessagePassing):
     def forward(self, x, edge_index, edge_value, time_nodes, edge_same_time_diff_var, edge_diff_time_same_var, edge_diff_time_diff_var, n_layer):
         residual = x
         x = self.layer_norm(x)
-        return self.propagate(edge_index, x=x, edges_temporal=edge_value,
+        propagate = self.propagate
+        if getattr(self,'torch_reductions',False):
+            from .compat import MessagePassing as TorchMessagePassing
+            propagate = TorchMessagePassing.propagate.__get__(self,type(self))
+        return propagate(edge_index, x=x, edges_temporal=edge_value,
                               edge_same_time_diff_var=edge_same_time_diff_var,
                               edge_diff_time_same_var=edge_diff_time_same_var,
                               edge_diff_time_diff_var=edge_diff_time_diff_var,
@@ -97,7 +104,7 @@ class Intra_Inter_Patch_Graph_Layer(MessagePassing):
                                                  edge_same_time_diff_var, edge_diff_time_same_var, edge_diff_time_diff_var)
             attention = torch.div(attention, self.d_sqrt)
             attention = torch.pow(self.alpha, torch.abs(edges_temporal.squeeze())).unsqueeze(-1) * attention
-            attention_norm = softmax(attention, edge_index_i)
+            attention_norm = softmax(attention, edge_index_i, torch_reductions=getattr(self,'torch_reductions',False))
 
             sender_stdv = edge_same_time_diff_var * (torch.matmul(x_j, w_v[0]) + bias_v[0])
             sender_dtsv = edge_diff_time_same_var * (torch.matmul(x_j, w_v[1]) + bias_v[1])
