@@ -13,6 +13,8 @@ import sys
 import yaml
 
 ROOT=Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT))
+from utils.experiment_failures import annotate_run, queue_exit_code
 REGULAR=('DAG','CrossLinear','XLinears')
 IRREGULAR=('TPatchQueryFusion','HiPatchQueryFusion','MTANQueryFusion')
 MODELS=REGULAR+IRREGULAR+('TemporalTripleMPGNN',)
@@ -109,11 +111,12 @@ def main():
                         row['status']='failed';metrics=run/'results/metrics.json'
                         if row['exit_code']==0 and metrics.is_file():
                             test=json.loads(metrics.read_text())['test'];row.update(status='complete',mse=test['mse'],mae=test['mae'])
+                    if not args.plan_only:annotate_run(row,run/'run.log')
                     rows.append(row)
                     summarize(out,rows,args.seeds)
                     print(f'{seed}/{d}/{mode}/{model}: {row["status"]}',flush=True)
     print(f'Results: {out}',flush=True)
-    return int(any(r['status']=='failed' for r in rows))
+    return queue_exit_code(rows)
 
 
 if __name__=='__main__':

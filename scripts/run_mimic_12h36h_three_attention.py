@@ -14,6 +14,8 @@ import time
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT))
+from utils.experiment_failures import annotate_run, queue_exit_code
 sys.path.insert(0, str(ROOT))
 from scripts.run_mimic_12h36h_exogenous import build_config as build_mean_config
 from utils.reproducibility import strict_environment
@@ -175,15 +177,16 @@ def main(aggregation='attention', history_hours=12, forecast_hours=36,
             if completed.returncode == 0:
                 metrics = json.loads((run/'results/metrics.json').read_text())
                 row.update(mse=metrics['test']['mse'], mae=metrics['test']['mae'])
+            annotate_run(row,run/'run.log')
             rows.append(row)
             write_summary(output, rows, args.seeds, aggregation, modes, history_hours, forecast_hours,
                           args.query_aggregation, args.strict_reproducibility)
             print(f'[seed={seed}, {mode}] finished: exit_code={completed.returncode}', flush=True)
-            if args.strict_reproducibility and completed.returncode:
+            if args.strict_reproducibility and completed.returncode and not row['oom']:
                 print(f'Strict run failed; stopping the queue. Inspect {run / "run.log"}', file=sys.stderr, flush=True)
-                return 1
+                return queue_exit_code(rows)
     print(f'MIMIC three-{aggregation} MPGNN outputs: {output}', flush=True)
-    return int(any(r['exit_code'] for r in rows))
+    return queue_exit_code(rows)
 
 
 if __name__ == '__main__':

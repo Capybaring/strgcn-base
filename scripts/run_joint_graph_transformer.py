@@ -14,6 +14,8 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT))
+from utils.experiment_failures import annotate_run, queue_exit_code
 DATASETS = ("activity", "mimic", "physionet", "ushcn", "dist")
 
 
@@ -243,6 +245,7 @@ def main():
                     parameters=metrics.get("parameter_count"),
                     epochs=len(metrics["training_history"]),
                 )
+            annotate_run(row,run / "run.log")
             rows.append(row)
             (out / "summary.json").write_text(json.dumps(rows, indent=2))
             print(json.dumps(row), flush=True)
@@ -271,12 +274,12 @@ def main():
                     "mse",
                     "mae",
                     "parameters",
-                    "epochs",
+                    "epochs", "status", "failure_kind", "oom", "log_path",
                 ],
             )
             writer.writeheader()
             writer.writerows(rows)
-    return int(any(row["exit_code"] for row in rows))
+    return queue_exit_code(rows)
 
 
 if __name__ == "__main__":

@@ -19,6 +19,8 @@ import threading
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT))
+from utils.experiment_failures import annotate_run, queue_exit_code
 SEEDS = (2025, 2026, 2027)
 
 
@@ -139,7 +141,7 @@ def main(model_name='TripleMPGNN'):
                     start_new_session=True, env={**os.environ, 'OMP_NUM_THREADS':'1', 'MKL_NUM_THREADS':'1'})
                 processes.append(process)
             code = process.wait()
-        result = dict(seed=seed, exit_code=code, wall_seconds=time.perf_counter()-started)
+        result = annotate_run(dict(seed=seed, exit_code=code, wall_seconds=time.perf_counter()-started),output/f'seed_{seed}.log')
         print(f'[seed={seed}] finished: exit_code={code}', flush=True)
         return result
 
@@ -164,7 +166,7 @@ def main(model_name='TripleMPGNN'):
         executor.shutdown(wait=True, cancel_futures=True)
     aggregate = summarize(output, args.datasets, args.input_mode) if not args.plan_only else []
     print(f'{model_name} multi-seed outputs: {output}', flush=True)
-    return int(any(r['exit_code'] for r in results) or any(not r['complete'] for r in aggregate))
+    return queue_exit_code(results)
 
 
 if __name__ == '__main__':

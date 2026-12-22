@@ -2,6 +2,7 @@
 # Aligned ExEn operator; 12 non-DIST datasets by default.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+source scripts/oom_policy.sh
 python_cmd="${PYTHON:-python}"
 no_exogenous="${NO_EXOGENOUS:-0}"
 include_dist="${INCLUDE_DIST:-0}"
@@ -34,5 +35,6 @@ for dataset in "${datasets[@]}"; do
   if [[ "$no_exogenous" == 1 ]]; then
     command+=(--no-exogenous)
   fi
-  "${command[@]}"
+  run_allow_oom "${command[@]}"
 done
+finish_oom_queue

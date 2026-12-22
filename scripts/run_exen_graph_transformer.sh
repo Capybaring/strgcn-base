@@ -2,6 +2,7 @@
 # Graph Transformer; 12 non-DIST datasets by default.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+source scripts/oom_policy.sh
 python_cmd="${PYTHON:-python}"
 no_exogenous="${NO_EXOGENOUS:-0}"
 include_dist="${INCLUDE_DIST:-0}"
@@ -51,5 +52,6 @@ for dataset in "${datasets[@]}"; do
   if [[ "$dataset" == DIST && -n "${ROLLING_WINDOW_SIZE:-}" ]]; then
     command+=(--rolling-window-size "$ROLLING_WINDOW_SIZE")
   fi
-  "${command[@]}"
+  run_allow_oom "${command[@]}"
 done
+finish_oom_queue

@@ -14,6 +14,8 @@ import time
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT))
+from utils.experiment_failures import annotate_run, queue_exit_code
 MODES = ('FullExo', 'NoExo')
 TEMPLATE = ROOT/'config/TemporalTripleMPGNN/tpatch/mimic.yaml'
 
@@ -125,11 +127,12 @@ def main():
             if completed.returncode == 0:
                 metrics = json.loads((run/'results/metrics.json').read_text())
                 row.update(mse=metrics['test']['mse'], mae=metrics['test']['mae'])
+            annotate_run(row,run/'run.log')
             rows.append(row)
             write_summary(output, rows, args.seeds)
             print(f'[seed={seed}, {mode}] finished: exit_code={completed.returncode}', flush=True)
     print(f'MIMIC 12h -> 36h comparison outputs: {output}', flush=True)
-    return int(any(row['exit_code'] for row in rows))
+    return queue_exit_code(rows)
 
 
 if __name__ == '__main__':

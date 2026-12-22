@@ -14,6 +14,8 @@ import sys
 import threading
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT))
+from utils.experiment_failures import annotate_run, queue_exit_code
 SEEDS = (2025, 2026, 2027)
 REGULAR = ('DAG', 'CrossLinear', 'XLinears')
 IRREGULAR = ('TPatchQueryFusion', 'HiPatchQueryFusion', 'MTANQueryFusion')
@@ -41,6 +43,11 @@ def collect(output, datasets, group, plan_only=False):
                     if not plan_only and (run/'results/metrics.json').exists():
                         metrics = json.loads((run/'results/metrics.json').read_text())
                         row.update(status='complete', mse=metrics['test']['mse'], mae=metrics['test']['mae'])
+                    if not plan_only:
+                        failure=run/'results/failure.json'
+                        row['exit_code']=(json.loads(failure.read_text()).get('exit_code',86) if failure.is_file() else
+                            0 if row['status']=='complete' else 1)
+                        annotate_run(row,run/'run.log')
                     rows.append(row)
     return rows
 
@@ -125,8 +132,10 @@ def main():
                         process=subprocess.Popen(command,cwd=ROOT,stdout=log,stderr=subprocess.STDOUT,
                             start_new_session=True,env={**os.environ,'OMP_NUM_THREADS':'1','MKL_NUM_THREADS':'1'})
                         processes.append(process)
-                    codes.append(process.wait())
-        return dict(seed=seed,exit_code=int(any(codes)))
+                    code=process.wait()
+                codes.append(annotate_run(dict(exit_code=code,seed=seed,dataset=dataset),log_path))
+        code=queue_exit_code(codes)
+        return dict(seed=seed,exit_code=code,oom=not code and any(r.get('oom') for r in codes))
 
     executor=ThreadPoolExecutor(max_workers=a.jobs);futures=[];statuses=[]
     try:
@@ -147,8 +156,7 @@ def main():
     if a.plan_only:(out/'planned_runs.json').write_text(json.dumps(rows,indent=2))
     else:save_summary(out,rows)
     print(f'Six-baseline outputs: {out}',flush=True)
-    return int(any(r['exit_code'] for r in statuses) or any(
-        r['status']!=('planned' if a.plan_only else 'complete') for r in rows))
+    return queue_exit_code(rows,additional=statuses)
 
 
 if __name__=='__main__':raise SystemExit(main())

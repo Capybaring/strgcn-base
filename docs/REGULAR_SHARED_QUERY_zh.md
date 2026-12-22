@@ -60,3 +60,5 @@ python -u scripts/run_regular_shared_query.py \
 加 `--plan-only` 只生成60份配置。需要显式输入长度时可加 `--seq-len N`；默认使用上面的训练集统计，不读取验证/测试密度。`--grid-cache-dir` 可改变缓存位置。`--small-model --max-samples-per-split 1 --epochs 1` 仅用于功能检查。
 
 输出独立写入 `results/shared_query_regular/<时间戳_PID>/`，原生辅助损失、网格统计、真实预测位置与严格复现指纹均记录在每次metrics中。缺seed的组合不计算正式均值。原 `run_regular_baselines.py`、`run_prepared_linear.py`、旧三规则模型和不规则共享头入口保留。
+
+单项OOM会写失败记录并继续后续实验，普通错误保留原失败策略；原命令无需加参数。详见[OOM处理与队列退出码](OOM_CONTINUATION_zh.md)。

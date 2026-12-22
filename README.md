@@ -2,6 +2,8 @@
 
 ## 新实验入口
 
+批量实验默认跳过明确的OOM失败，记录日志/失败状态后继续后续模型、数据集和seed；不自动修改batch size。普通错误与用户中断不作为OOM吞掉。只含OOM失败的队列返回0，但缺seed仍标记不完整。[覆盖入口与结果检查](docs/OOM_CONTINUATION_zh.md)。
+
 三个规则 backbone 接统一查询解码器和预测头，仅 FullExo、不跑自己的模型：
 `python scripts/run_regular_shared_query.py --device cuda:1 --batch-size 32 --epochs 50`。
 四数据集、五seed，共60次。MIMIC为24→24；历史规则网格按训练集非空动态变量平均观测数拟合，训练前缓存；直接预测原始Y查询，无预测值插值。DAG原生辅助损失及旧入口保留。[数据路径与完整命令](docs/REGULAR_SHARED_QUERY_zh.md)。

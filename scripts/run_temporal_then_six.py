@@ -14,6 +14,8 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT))
+from utils.experiment_failures import annotate_run, queue_exit_code
 
 
 def main():
@@ -86,13 +88,14 @@ def main():
                 raise
         status.update(state=('planned' if a.plan_only else 'complete') if code==0 else 'failed',
                       exit_code=code, finished=datetime.now().isoformat())
+        annotate_run(status,output/f'{name}.log')
         (output/'stage_status.json').write_text(json.dumps(statuses, indent=2))
-        if code:
+        if code and not status['oom']:
             print(f'{name} failed ({code}); stopped before next stage. See {output/f"{name}.log"}', flush=True)
-            return code
+            return queue_exit_code(statuses)
         print(f'Finished {name}', flush=True)
     print(f'All stages finished: {output}', flush=True)
-    return 0
+    return queue_exit_code(statuses)
 
 
 if __name__ == '__main__':

@@ -10,6 +10,8 @@ import sys
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT))
+from utils.experiment_failures import annotate_run, queue_exit_code
 
 
 def parser():
@@ -108,6 +110,7 @@ def main(argv=None):
                 done = subprocess.run(cmd,cwd=ROOT,stdout=log,stderr=subprocess.STDOUT)
             row['exit_code'] = done.returncode
             print(f'{name}: exit={done.returncode}, log={run / "run.log"}',flush=True)
+        if not a.plan_only:annotate_run(row,run/'run.log')
         rows.append(row)
     manifest = dict(arguments={k:str(v) if isinstance(v,Path) else v for k,v in vars(a).items()},
         source_config=source,commit=subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip(),
@@ -116,7 +119,7 @@ def main(argv=None):
                         (a.epochs is not None and a.epochs < source['train_config']['trainer_params']['max_epoch_num'])),
         cuda_visible_devices=os.environ.get('CUDA_VISIBLE_DEVICES'),runs=rows)
     (out/'manifest.json').write_text(json.dumps(manifest,indent=2,ensure_ascii=False)+'\n')
-    return int(any(row.get('exit_code',0) for row in rows))
+    return queue_exit_code(rows)
 
 
 if __name__ == '__main__':

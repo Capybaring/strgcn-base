@@ -33,7 +33,7 @@ def test_hipatch_mimic_batch_override_preserves_native_config(tmp_path, dedicate
     assert config["train_config"]["batch_size"] == int(batch or "1")
     params = dict(reference["model_config"]["model_params"], fusion_mode="none")
     assert config["model_config"]["model_params"] == params
-    assert config["data_config"]["dataset_params"]["patch_size"] == 12
+    assert config["data_config"]["dataset_params"]["patch_size"] == reference["data_config"]["dataset_params"]["patch_size"]
     assert config["train_config"]["trainer_params"]["evaluation_scope"] == "endogenous"
     assert f"Physical GPU(s): {gpu}; process device: cuda:0" in run.stdout
     assert json.loads((output / "manifest.json").read_text())["arguments"]["batch_size"] == int(batch or "1")

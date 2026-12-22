@@ -12,6 +12,8 @@ import time
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT))
+from utils.experiment_failures import annotate_run, queue_exit_code
 
 
 def main():
@@ -111,6 +113,7 @@ def main():
                 metrics = json.loads((run/'results/metrics.json').read_text())
                 row.update(mse=metrics['test'].get('mse'), mae=metrics['test'].get('mae'),
                            parameters=metrics.get('parameter_count', metrics['protocol']['graph_operator']['parameter_count']))
+            annotate_run(row,run/'run.log')
             rows.append(row)
             (output/'summary.json').write_text(json.dumps(rows, indent=2))
             with (output/'summary.csv').open('w') as stream:
@@ -118,7 +121,7 @@ def main():
                 writer.writeheader()
                 writer.writerows(rows)
     print(f'DecayMPGNN outputs: {output}', flush=True)
-    return int(any(row['exit_code'] for row in rows))
+    return queue_exit_code(rows)
 
 
 if __name__ == '__main__':

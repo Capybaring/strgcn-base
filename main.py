@@ -660,6 +660,36 @@ def main(args):
     return result
 
 
+def run_cli(args):
+    """Leave an unambiguous OOM code/record for experiment queues; never retry."""
+    from utils.experiment_failures import is_memory_error, OOM_EXIT_CODE
+    try:
+        from pathlib import Path
+        # A fresh attempt in the same result directory must not inherit an old
+        # OOM record; training outputs/checkpoints themselves are untouched.
+        (Path(args.result_save_dir_path)/'failure.json').unlink(missing_ok=True)
+        if args.distributed:
+            setup_distributed()
+        main(args)
+    except Exception as error:
+        if not is_memory_error(error):
+            raise
+        import traceback
+        from pathlib import Path
+        failure=dict(status='oom',failure_kind='out_of_memory',exit_code=OOM_EXIT_CODE,
+            exception_type=type(error).__name__,message=str(error),config_path=str(args.config_path))
+        try:
+            destination=Path(args.result_save_dir_path)
+            destination.mkdir(parents=True,exist_ok=True)
+            (destination/'failure.json').write_text(json.dumps(failure,indent=2))
+        except (OSError,TypeError):
+            pass
+        traceback.print_exc()
+        print('EXPERIMENT_OOM '+json.dumps(failure),flush=True)
+        return OOM_EXIT_CODE
+    return 0
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument(
@@ -703,6 +733,4 @@ if __name__ == "__main__":
     parser.add_argument('--attention-dtype',choices=['float32','auto','bfloat16','float16'],default=None,
                         help='Graph Transformer attention precision; auto selects BF16/FP16 on CUDA and FP32 on CPU')
     args = parser.parse_args()
-    if args.distributed:
-        setup_distributed()
-    main(args)
+    raise SystemExit(run_cli(args))

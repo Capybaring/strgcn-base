@@ -11,6 +11,8 @@ import sys
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT))
+from utils.experiment_failures import annotate_run, queue_exit_code
 sys.path.insert(0, str(ROOT))
 from scripts.run_four_datasets import run_main, save_summary
 
@@ -79,7 +81,7 @@ def main(argv=None):
             writer = csv.DictWriter(f, fieldnames=list(summary[0])); writer.writeheader(); writer.writerows(summary)
         (out/'runs.json').write_text(json.dumps(rows, indent=2)+'\n')
     print(f'Results: {out}', flush=True)
-    return int(any(r['exit_code'] or (not a.plan_only and r['status'] != 'complete') for r in rows))
+    return queue_exit_code(rows)
 
 
 if __name__ == '__main__':

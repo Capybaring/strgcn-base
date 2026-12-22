@@ -13,6 +13,8 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT))
+from utils.experiment_failures import annotate_run, queue_exit_code
 VARIANTS = {
     "dag_mlp_linear": dict(fusion_mode="mlp", future_x_causal=False),
     "native_future": dict(fusion_mode="none", future_x_causal=True),
@@ -367,6 +369,7 @@ def main():
                             epochs=len(metrics["training_history"]),
                             train_seconds=sum(metrics.get("epoch_train_seconds", [])),
                         )
+                    annotate_run(row,run / "run.log")
                     rows.append(row)
                     (out / "summary.json").write_text(json.dumps(rows, indent=2))
                     print(json.dumps(row), flush=True)
@@ -385,10 +388,10 @@ def main():
                 "epochs",
                 "train_seconds",
             ]
-            w = csv.DictWriter(f, fieldnames=fields)
+            w = csv.DictWriter(f, fieldnames=fields+["status","failure_kind","oom","log_path"])
             w.writeheader()
             w.writerows(rows)
-    return int(any(row["exit_code"] for row in rows))
+    return queue_exit_code(rows)
 
 
 if __name__ == "__main__":

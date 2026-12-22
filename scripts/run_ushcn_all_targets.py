@@ -14,6 +14,8 @@ import time
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT))
+from utils.experiment_failures import annotate_run, queue_exit_code
 REGULAR = ('DAG', 'CrossLinear', 'XLinears')
 IRREGULAR = ('TPatchQueryFusion', 'HiPatchQueryFusion', 'MTANQueryFusion')
 MODELS = (*REGULAR, *IRREGULAR, 'TemporalTripleMPGNN')
@@ -141,11 +143,12 @@ def main():
             if completed.returncode == 0:
                 metrics = json.loads((run/'results/metrics.json').read_text())
                 row.update(mse=metrics['test']['mse'], mae=metrics['test']['mae'])
+            annotate_run(row,run/'run.log')
             rows.append(row)
             write_summary(out, rows, args.seeds, args.models)
             print(f'[{seed}] {model} finished: exit={completed.returncode}', flush=True)
     print(f'USHCN all-variable outputs: {out}', flush=True)
-    return int(any(r['exit_code'] for r in rows))
+    return queue_exit_code(rows)
 
 
 if __name__ == '__main__':

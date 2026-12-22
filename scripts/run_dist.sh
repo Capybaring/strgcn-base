@@ -2,6 +2,7 @@
 # DIST: identical windows, train-only MinMax and variable-macro evaluation.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+source scripts/oom_policy.sh
 case "${MODEL:-all}" in
   all) models=(ExEnGraphTransformer TPatchGNNFusion HiPatchFusion);;
   exen|ExEnGraphTransformer) models=(ExEnGraphTransformer);;
@@ -40,5 +41,6 @@ for model in "${models[@]}"; do
     command+=(--rolling-window-size "$ROLLING_WINDOW_SIZE")
   fi
   [[ -z "${PROFILE_STEPS:-}" ]] || command+=(--profile-steps "$PROFILE_STEPS")
-  "${command[@]}"
+  run_allow_oom "${command[@]}"
 done
+finish_oom_queue

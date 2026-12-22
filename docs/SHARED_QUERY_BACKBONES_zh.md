@@ -62,4 +62,4 @@ python -u scripts/run_shared_query_backbones.py \
 
 当前 manifest 的协议标识为 `shared_query_backbones_v2_native_kl`，配置、metrics与汇总均记录实际KL系数；与此前取消KL的结果分开保存，不混合求平均。运行命令保持不变。
 
-输出在 `results/shared_query_backbones/<时间戳_PID>/seed_<seed>/<dataset>/<model>/`。每次保留配置、日志、最佳权重、原始查询位置的预测与标签、metrics及严格复现指纹。根目录提供 runs 与 JSON/CSV 汇总；缺 seed 的组合 `complete=false`，均值留空。一次训练失败会停止队列，避免继续输出不完整对照。
+输出在 `results/shared_query_backbones/<时间戳_PID>/seed_<seed>/<dataset>/<model>/`。每次保留配置、日志、最佳权重、原始查询位置的预测与标签、metrics及严格复现指纹。根目录提供 runs 与 JSON/CSV 汇总；缺 seed 的组合 `complete=false`，均值留空。单次OOM会标记失败并继续；普通错误仍停止队列。OOM不计入成功结果，缺seed的组合保持不完整。详见[OOM处理](OOM_CONTINUATION_zh.md)。

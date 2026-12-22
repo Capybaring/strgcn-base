@@ -14,6 +14,8 @@ from datetime import datetime
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT))
+from utils.experiment_failures import annotate_run, queue_exit_code
 DATASETS = ('physionet', 'mimic', 'dist', 'ghl')
 SEEDS = (2024, 2025, 2026, 2027, 2028)
 REGULAR = ('DAG', 'CrossLinear', 'XLinears')
@@ -76,7 +78,7 @@ def run_main(a, model, dataset, seed, run):
     if a.plan_only: return dict(model=model,dataset=dataset,seed=seed,command=cmd,exit_code=0,planned=True)
     with (run/'run.log').open('w') as log:
         rc=subprocess.run(cmd,cwd=ROOT,stdout=log,stderr=subprocess.STDOUT).returncode
-    return dict(model=model,dataset=dataset,seed=seed,command=cmd,exit_code=rc)
+    return annotate_run(dict(model=model,dataset=dataset,seed=seed,command=cmd,exit_code=rc),run/'run.log')
 
 
 def save_summary(out, rows, seeds):
@@ -87,8 +89,8 @@ def save_summary(out, rows, seeds):
             path = dest / row['model'] / 'results' / 'metrics.json'
         elif row['model'] in IRREGULAR:
             path = dest / row['model'] / row['dataset'] / str(row['seed']) / 'dag_mlp_linear' / 'results' / 'metrics.json'
-        row.update(mse=None, mae=None, status='failed')
-        if row['exit_code'] == 0 and path.is_file():
+        row.update(mse=None, mae=None, status='oom' if row.get('oom') else 'failed')
+        if row['exit_code'] == 0 and not row.get('oom') and path.is_file():
             metrics = json.loads(path.read_text())['test']
             row.update(mse=metrics['mse'], mae=metrics['mae'], status='complete')
     summary = []
@@ -159,14 +161,16 @@ def main():
                 if a.plan_only:cmd+=['--plan-only']
                 with (run/f'{model}.log').open('w') as log:
                     rc=subprocess.run(cmd,cwd=ROOT,stdout=log,stderr=subprocess.STDOUT).returncode
-                rows.append(dict(model=model,dataset=d,seed=seed,command=cmd,exit_code=rc,planned=a.plan_only))
+                row=dict(model=model,dataset=d,seed=seed,command=cmd,exit_code=rc,planned=a.plan_only)
+                if not a.plan_only:annotate_run(row,run/f'{model}.log')
+                rows.append(row)
                 print(f'{d}/{model}/{seed}: {rc}',flush=True)
         return rows
     with ThreadPoolExecutor(max_workers=a.jobs) as pool:
         rows=[r for batch in pool.map(one_seed,a.seeds) for r in batch]
     if not a.plan_only: save_summary(out, rows, a.seeds)
     (out/'runs.json').write_text(json.dumps(rows,indent=2)+'\n')
-    return int(any(r['exit_code'] or (not a.plan_only and r['status']!='complete') for r in rows))
+    return queue_exit_code(rows)
 
 
 if __name__=='__main__':

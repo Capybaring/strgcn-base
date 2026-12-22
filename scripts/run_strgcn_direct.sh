@@ -2,6 +2,7 @@
 # Joint STRGCN time/variable relations; defaults to the 12 non-DIST tasks.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+source scripts/oom_policy.sh
 python_cmd="${PYTHON:-python}"
 no_exogenous="${NO_EXOGENOUS:-0}"
 if [[ "$no_exogenous" != 0 && "$no_exogenous" != 1 ]]; then
@@ -34,5 +35,6 @@ for dataset in "${datasets[@]}"; do
   if [[ "$no_exogenous" == 1 ]]; then
     command+=(--no-exogenous)
   fi
-  "${command[@]}"
+  run_allow_oom "${command[@]}"
 done
+finish_oom_queue

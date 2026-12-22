@@ -16,6 +16,8 @@ import yaml
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
+from utils.experiment_failures import annotate_run, queue_exit_code
+sys.path.insert(0,str(ROOT))
 from utils.reproducibility import strict_environment
 
 MODELS=('tpatchgnn','hipatch','mtan','temporal_triple')
@@ -145,6 +147,7 @@ def main(argv=None,*,regular=False,config_builder=None):
     manifest=dict(protocol='shared_query_regular_v1_native_aux' if regular else 'shared_query_backbones_v2_native_kl',models=args.models,datasets=args.datasets,seeds=args.seeds,
         input_mode='FullExo',tasks={d:TASKS[d] for d in args.datasets},batch_size=args.batch_size,
         epochs=args.epochs,total_runs=len(args.models)*len(args.datasets)*len(args.seeds),
+        oom_policy='record and skip OOM; continue; no automatic batch-size change',
         strict_reproducibility=True,shared_head_initialization='same seed and parameters for variable/type embeddings, query-Y, query-X and readout',
         backbone_information_paths='indirect paths allowed; only direct query edges have source_time <= query_time',
         labels='original observed future Y only; no interpolation',loss='common variable-macro masked MSE; DAG retains native beta*(TC L1+CC L1)' if regular else 'common variable-macro masked MSE; mTAN additionally retains native KL',
@@ -182,13 +185,14 @@ def main(argv=None,*,regular=False,config_builder=None):
                     if row['exit_code']==0 and metrics.is_file():
                         test=json.loads(metrics.read_text())['test']
                         row.update(status='complete',mse=test['mse'],mae=test['mae'])
+                if not args.plan_only:annotate_run(row,run/'run.log')
                 rows.append(row);summarize(out,rows,args)
                 print(f'{seed}/{dataset}/{model}: {row["status"]}',flush=True)
-                if row['status']=='failed':
+                if row['status'] in ('failed','interrupted'):
                     print(f'Strict experiment stopped; inspect {run/"run.log"}',file=sys.stderr)
-                    return 1
+                    return queue_exit_code(rows)
     print(f'Results: {out}')
-    return 0
+    return queue_exit_code(rows)
 
 
 if __name__=='__main__':
