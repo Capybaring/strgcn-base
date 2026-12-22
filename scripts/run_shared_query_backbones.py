@@ -19,6 +19,7 @@ sys.path.insert(0,str(ROOT))
 from utils.reproducibility import strict_environment
 
 MODELS=('tpatchgnn','hipatch','mtan','temporal_triple')
+REGULAR_MODELS=('DAG','CrossLinear','XLinears')
 DATASETS=('physionet','mimic','dist','ghl')
 NATIVE_NAMES=dict(tpatchgnn='TPatchQueryFusion',hipatch='HiPatchQueryFusion',mtan='MTANQueryFusion')
 TASKS=dict(physionet=(24,24),mimic=(24,24),dist=(600,150),ghl=(60,15))
@@ -107,14 +108,16 @@ def summarize(out,rows,args):
         writer.writeheader();writer.writerows(summary)
 
 
-def main(argv=None):
-    p=argparse.ArgumentParser(description=__doc__)
+def main(argv=None,*,regular=False,config_builder=None):
+    models=REGULAR_MODELS if regular else MODELS
+    config_builder=config_builder or build_config
+    p=argparse.ArgumentParser(description='Regular backbones with shared query heads; FullExo only' if regular else __doc__)
     p.add_argument('--data-root',type=Path,default=ROOT/'data/tpatch-data')
     p.add_argument('--dist-data',type=Path,default=ROOT/'data/processed/DIST.npz')
-    p.add_argument('--ghl-data',type=Path,default=ROOT/'data/processed/GHL_random_drop.npz')
+    p.add_argument('--ghl-data',type=Path,default=ROOT/('data/prepared_linear/GHL_random_drop.npz' if regular else 'data/processed/GHL_random_drop.npz'))
     p.add_argument('--dist-selected-blocks',nargs='+',type=int,default=[0,2,4,5,7,9])
     p.add_argument('--datasets',nargs='+',choices=DATASETS,default=list(DATASETS))
-    p.add_argument('--models',nargs='+',choices=MODELS,default=list(MODELS))
+    p.add_argument('--models',nargs='+',choices=models,default=list(models))
     p.add_argument('--seeds',nargs='+',type=int,default=[2024,2025,2026,2027,2028])
     p.add_argument('--device',default='cpu')
     p.add_argument('--batch-size',type=int,default=32)
@@ -125,6 +128,9 @@ def main(argv=None):
     p.add_argument('--small-model',action='store_true')
     p.add_argument('--plan-only',action='store_true')
     p.add_argument('--output',type=Path)
+    if regular:
+        p.add_argument('--seq-len',type=int,help='Optional input-grid override; default is train-fitted mean dynamic observation count')
+        p.add_argument('--grid-cache-dir',type=Path,default=ROOT/'cache/shared_query_regular')
     args=p.parse_args(argv)
     for name in ('models','datasets','seeds','dist_selected_blocks'):
         value=getattr(args,name)
@@ -133,14 +139,15 @@ def main(argv=None):
     if any(not 0<=b<10 for b in args.dist_selected_blocks):p.error('DIST block IDs must be in 0..9')
     if any(v is not None and v<1 for v in (args.batch_size,args.epochs,args.chunk_size,args.score_budget,args.max_samples_per_split)):
         p.error('Numeric limits must be positive')
-    out=(args.output or ROOT/'results/shared_query_backbones'/f'{datetime.now():%Y%m%d_%H%M%S}_{os.getpid()}').resolve()
+    if regular and args.seq_len is not None and args.seq_len<2:p.error('--seq-len must be >=2')
+    out=(args.output or ROOT/('results/shared_query_regular' if regular else 'results/shared_query_backbones')/f'{datetime.now():%Y%m%d_%H%M%S}_{os.getpid()}').resolve()
     out.mkdir(parents=True,exist_ok=False)
-    manifest=dict(protocol='shared_query_backbones_v2_native_kl',models=args.models,datasets=args.datasets,seeds=args.seeds,
+    manifest=dict(protocol='shared_query_regular_v1_native_aux' if regular else 'shared_query_backbones_v2_native_kl',models=args.models,datasets=args.datasets,seeds=args.seeds,
         input_mode='FullExo',tasks={d:TASKS[d] for d in args.datasets},batch_size=args.batch_size,
         epochs=args.epochs,total_runs=len(args.models)*len(args.datasets)*len(args.seeds),
         strict_reproducibility=True,shared_head_initialization='same seed and parameters for variable/type embeddings, query-Y, query-X and readout',
         backbone_information_paths='indirect paths allowed; only direct query edges have source_time <= query_time',
-        labels='original observed future Y only; no interpolation',loss='common variable-macro masked MSE; mTAN additionally retains native KL',
+        labels='original observed future Y only; no interpolation',loss='common variable-macro masked MSE; DAG retains native beta*(TC L1+CC L1)' if regular else 'common variable-macro masked MSE; mTAN additionally retains native KL',
         mtan_kl_weight_by_dataset={d:native_kl_weight(d) for d in args.datasets} if 'mtan' in args.models else {},
         normalization='medical: existing train+valid seen-record MinMax; industrial: training-only MinMax',
         training=dict(optimizer='Adam',lr=.003,weight_decay=0.,scheduler='StepLR(10,.5)',early_stop_patience=5),
@@ -148,6 +155,12 @@ def main(argv=None):
         diagnostic=bool(args.small_model or args.max_samples_per_split or args.epochs!=50),plan_only=args.plan_only,
         commit=subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip(),
         working_tree_dirty=bool(subprocess.check_output(['git','status','--porcelain'],cwd=ROOT,text=True)))
+    if regular:
+        manifest.update(input_interpolation='linear; historical data only for history; supplied known X for future; endpoint hold; empty zero',
+            grid_fit='training nonempty sample-dynamic-variable mean, rounded, minimum 2; same interval for future',
+            seq_len_override=args.seq_len,prediction_interpolation='none; direct Y queries',
+            grid_preparation='all splits before training; persistent cache shared across models/seeds',
+            native_auxiliary_losses={'DAG':'native beta*(temporal L1 + covariate-history L1)'} if 'DAG' in args.models else {})
     (out/'manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
     rows=[]
     for seed in args.seeds:
@@ -155,7 +168,7 @@ def main(argv=None):
             for model in args.models:
                 run=out/f'seed_{seed}'/dataset/model
                 run.mkdir(parents=True)
-                config=build_config(args,model,dataset,seed)
+                config=config_builder(args,model,dataset,seed)
                 path=run/'config.yaml';path.write_text(yaml.safe_dump(config,sort_keys=False))
                 row=dict(model=model,dataset=dataset,seed=seed,status='planned',exit_code=0,mse=None,mae=None,run_dir=str(run))
                 if not args.plan_only:

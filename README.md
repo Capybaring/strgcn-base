@@ -2,6 +2,10 @@
 
 ## 新实验入口
 
+三个规则 backbone 接统一查询解码器和预测头，仅 FullExo、不跑自己的模型：
+`python scripts/run_regular_shared_query.py --device cuda:1 --batch-size 32 --epochs 50`。
+四数据集、五seed，共60次。MIMIC为24→24；历史规则网格按训练集非空动态变量平均观测数拟合，训练前缓存；直接预测原始Y查询，无预测值插值。DAG原生辅助损失及旧入口保留。[数据路径与完整命令](docs/REGULAR_SHARED_QUERY_zh.md)。
+
 四个 backbone 共用当前模型的两阶段查询 attention 和预测 MLP，仅 FullExo：
 `python scripts/run_shared_query_backbones.py --device cuda:1 --batch-size 32 --epochs 50`。
 默认 PhysioNet、MIMIC（24→24）、DIST 六块、随机丢弃 GHL，五 seed，含自己的模型共80次。数据/标签/预测损失/优化设置及查询头初始化统一；三个基线不加三路MPGNN。按实验约定允许backbone间接信息路径，仅约束查询直接读边。mTAN保留原生KL正则（系数0.001），总损失为预测MSE+加权KL。详见[数据位置、实验边界和命令](docs/SHARED_QUERY_BACKBONES_zh.md)。

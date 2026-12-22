@@ -29,3 +29,5 @@ __all__ = [
 ]
 
 from .PreparedLinearDataset import PreparedLinearDataset
+
+from .SharedQueryRegularDataset import SharedQueryRegularDataset
