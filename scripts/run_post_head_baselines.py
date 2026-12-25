@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Six native baselines with a single post-prediction exogenous protocol."""
+"""Native FullExo DAG and five baselines with future-only residual attention."""
 
 from pathlib import Path
 import sys
@@ -17,7 +17,7 @@ def build_config(args, model, dataset, seed):
     if model in REGULAR_MODELS:
         config = regular_config(args, model, dataset, seed)
         native = config['model_config']['model_params']['backbone_params']
-        native.update(patch_len=None, future_fusion=False, dag_history_only=model == 'DAG')
+        native.update(patch_len=None, future_fusion=False)
         config['model_config'].update(model_name=model, model_params=native)
     else:
         config = raw_config(args, model, dataset, seed)
@@ -34,10 +34,11 @@ def build_config(args, model, dataset, seed):
             native['kl_weight'] = previous_parameters['kl_weight']
         config['model_config'].update(model_name=name, model_params=native)
 
-    config['model_config']['post_head_exogenous'] = dict(
-        attention_dim=8 if args.small_model else 32,
-        chunk_size=args.chunk_size, score_budget=args.score_budget,
-    )
+    if model != 'DAG':
+        config['model_config']['post_head_exogenous'] = dict(
+            attention_dim=8 if args.small_model else 32,
+            chunk_size=args.chunk_size, score_budget=args.score_budget,
+        )
     config['train_config'].pop('shared_query_head_seed')
     return config
 

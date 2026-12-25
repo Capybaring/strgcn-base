@@ -34,10 +34,9 @@ class PostHeadExogenousForecast(nn.Module):
         role = batch['batch_node_type']
         valid = batch['batch_pad_mask'].bool()
         target = valid & batch['batch_pred_mask'].bool() & (role == 3)
-        # The record dataset copies baseline conditions into the future for
-        # compatibility. Read the historical original once, as the model does.
+        # Static baseline copies in the forecast window are history, not new X.
         static = torch.isin(batch['batch_var_idx'], self.static_ids)
-        source = valid & ((role == 0) | ((role == 2) & ~static))
+        source = valid & (role == 2) & ~static
         query_pos, source_pos = _positions(target), _positions(source)
         if not query_pos.numel() or not source_pos.numel():
             return base.unsqueeze(-1)

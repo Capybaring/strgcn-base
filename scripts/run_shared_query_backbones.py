@@ -93,9 +93,12 @@ def summarize(out,rows,args):
         for model in args.models:
             good=[r for r in rows if r['dataset']==dataset and r['model']==model and r['status']=='complete']
             complete={r['seed'] for r in good}==set(args.seeds)
+            aggregation = 'node_attention'
+            if getattr(args,'post_head',False):
+                aggregation = 'native_dag' if model == 'DAG' else 'future_only_post_head_attention'
             row=dict(model=model,dataset=dataset,input_mode='FullExo',history=TASKS[dataset][0],forecast=TASKS[dataset][1],
                 expected_seeds=args.seeds,completed_seeds=[r['seed'] for r in good],complete=complete,
-                query_aggregation='post_head_attention' if getattr(args,'post_head',False) else 'node_attention',
+                query_aggregation=aggregation,
                 query_relation_reuse=False,
                 native_kl_weight=native_kl_weight(dataset) if model=='mtan' else 0.)
             for metric in ('mse','mae'):
@@ -114,7 +117,7 @@ def summarize(out,rows,args):
 def main(argv=None,*,regular=False,post_head=False,config_builder=None):
     models=REGULAR_MODELS+MODELS[:3] if post_head else REGULAR_MODELS if regular else MODELS
     config_builder=config_builder or build_config
-    description = ('Six native baselines with masked post-head exogenous attention; FullExo only' if post_head
+    description = ('Native FullExo DAG and five baselines with future-only residual attention' if post_head
                    else 'Regular backbones with shared query heads; FullExo only' if regular else __doc__)
     p=argparse.ArgumentParser(description=description)
     p.add_argument('--data-root',type=Path,default=ROOT/'data/tpatch-data')
@@ -170,11 +173,12 @@ def main(argv=None,*,regular=False,post_head=False,config_builder=None):
             grid_preparation='all splits before training; persistent cache shared across models/seeds',
             native_auxiliary_losses={'DAG':'native beta*(temporal L1 + covariate-history L1)'} if 'DAG' in args.models else {})
     if post_head:
-        manifest.update(protocol='native_heads_post_head_exogenous_attention_v1',
-            shared_head_initialization='same seed for the residual attention projections only',
-            backbone_information_paths='historical Y and X; observed future X enters the forecast only after the native head',
+        manifest.update(protocol='native_dag_future_only_post_head_exogenous_attention_v2',
+            shared_head_initialization='same seed for the five residual attention modules',
+            backbone_information_paths=('DAG: native historical Y/X and gridded known future X; '
+                'other baselines: historical Y/X with raw known future X read after the native head'),
             prediction_interpolation='regular native predictions only, to original Y query times',
-            correction='scalar projections; scaled dot-product; source_time <= query_time mask; linear residual',
+            correction='five adapted baselines only: raw known future X, scaled dot-product, source_time <= query_time, linear residual',
             loss='common variable-macro masked MSE; DAG and mTAN retain their native auxiliary losses')
     (out/'manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
     rows=[]

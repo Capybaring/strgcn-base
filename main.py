@@ -343,9 +343,6 @@ def main(args):
                     layer.torch_reductions = True
         model = PostHeadExogenousForecast(model, seed=train_config['random_seed'],
             static_var_indices=train_dataset.packet.get('baseline_ids', ()), **post_head)
-        if 'regular_grid' in global_args:
-            global_args['regular_grid'].update(prediction_interpolation='linear',
-                output_alignment='native grid predictions interpolated at original observed Y timestamps')
     if args.distributed:
         model = model.to(torch.device("cuda", rank))
         model = torch.nn.parallel.DistributedDataParallel(model, device_ids=[rank])
@@ -594,7 +591,7 @@ def main(args):
             if post_head is not None:
                 protocol['post_head_exogenous'] = dict(post_head, native_head=True,
                     backbone_inputs='historical Y and X',
-                    attention_sources='original historical and declared known future X observations',
+                    attention_sources='original declared known future X observations; static copies excluded',
                     attention_scores='scaled scalar projections with source_time <= query_time mask',
                     output='native forecast plus linear attention correction')
             protocol.update(target_names=[packet['names'][i] for i in evaluation_target_ids],
