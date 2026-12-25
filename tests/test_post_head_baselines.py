@@ -1,12 +1,15 @@
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
 import torch
+import yaml
 from torch import nn
 
 from models.exogenous.post_head import PostHeadExogenousForecast
 from models.regular import DAG
 from scripts.run_post_head_baselines import build_config
+from scripts.run_shared_query_backbones import main
 
 
 class FixedNativeForecast(nn.Module):
@@ -69,3 +72,26 @@ def test_only_dag_uses_its_native_full_exogenous_forecast(tmp_path):
     torch.testing.assert_close(native.auxiliary_loss(), auxiliary)
     prediction.sum().backward()
     assert future_x.grad.abs().sum() > 0
+
+
+def test_cli_windows_reach_all_baseline_configs_and_reports(tmp_path):
+    output = tmp_path/'plan'
+    args = ['--dist-window', '600', '600', '--ghl-window', '600', '900',
+            '--seeds', '2024', '--plan-only', '--output', str(output)]
+    assert main(args, post_head=True, config_builder=build_config) == 0
+
+    manifest = json.loads((output/'manifest.json').read_text())
+    tasks = dict(physionet=[24, 24], mimic=[24, 24], dist=[600, 600], ghl=[600, 900])
+    assert manifest['tasks'] == tasks
+    assert manifest['total_runs'] == 24
+    rows = json.loads((output/'summary_mean_std.json').read_text())
+    assert len(rows) == 24
+    for row in rows:
+        dataset, model = row['dataset'], row['model']
+        assert [row['history'], row['forecast']] == tasks[dataset]
+        config = yaml.safe_load((output/'seed_2024'/dataset/model/'config.yaml').read_text())
+        processor = config['data_config']['data_processor_params']
+        if dataset in ('dist', 'ghl'):
+            assert [processor['history_len'], processor['forecast_len']] == tasks[dataset]
+        if dataset == 'mimic':
+            assert [processor['history_hours'], processor['forecast_hours']] == tasks[dataset]

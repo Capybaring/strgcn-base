@@ -38,14 +38,17 @@ def native_kl_weight(dataset):
 
 
 def build_config(args, model, dataset, seed):
+    history,forecast=getattr(args,'tasks',TASKS)[dataset]
     config=read_config('TemporalTripleMPGNN',dataset if dataset in ('mimic','physionet') else 'physionet')
     if dataset in ('dist','ghl'):
         source=read_config('DecayMPGNN',dataset)
         config['global_config']=source['global_config']
         config['data_config']=source['data_config']
         config['global_config']['exen_data_path']=str((args.dist_data if dataset=='dist' else args.ghl_data).resolve())
+        dp=config['data_config']['data_processor_params']
+        dp.update(history_len=history,forecast_len=forecast)
         if dataset=='dist':
-            config['data_config']['data_processor_params']['selected_blocks']=args.dist_selected_blocks
+            dp['selected_blocks']=args.dist_selected_blocks
     else:
         config['global_config']['tpatch_data_root']=str(args.data_root.resolve())
         dp=config['data_config']['data_processor_params']
@@ -72,7 +75,6 @@ def build_config(args, model, dataset, seed):
             native_params.update(hid_dim=8,te_dim=8,n_heads=1)
             if model=='mtan':native_params.update(latent_dim=4,gen_hidden=8,num_ref_points=8)
             else:native_params.update(n_layer=1,node_dim=4)
-        history,forecast=TASKS[dataset]
         patch=native['data_config']['dataset_params']['patch_size']
         config['model_config']['model_name']='BackboneQueryForecast'
         params.update(backbone=model,backbone_params=native_params,patch_fraction=patch/(history+forecast))
@@ -90,13 +92,14 @@ def build_config(args, model, dataset, seed):
 def summarize(out,rows,args):
     summary=[]
     for dataset in args.datasets:
+        history,forecast=getattr(args,'tasks',TASKS)[dataset]
         for model in args.models:
             good=[r for r in rows if r['dataset']==dataset and r['model']==model and r['status']=='complete']
             complete={r['seed'] for r in good}==set(args.seeds)
             aggregation = 'node_attention'
             if getattr(args,'post_head',False):
                 aggregation = 'native_dag' if model == 'DAG' else 'future_only_post_head_attention'
-            row=dict(model=model,dataset=dataset,input_mode='FullExo',history=TASKS[dataset][0],forecast=TASKS[dataset][1],
+            row=dict(model=model,dataset=dataset,input_mode='FullExo',history=history,forecast=forecast,
                 expected_seeds=args.seeds,completed_seeds=[r['seed'] for r in good],complete=complete,
                 query_aggregation=aggregation,
                 query_relation_reuse=False,
@@ -139,8 +142,19 @@ def main(argv=None,*,regular=False,post_head=False,config_builder=None):
     if regular or post_head:
         p.add_argument('--seq-len',type=int,help='Optional input-grid override; default is train-fitted mean dynamic observation count')
         p.add_argument('--grid-cache-dir',type=Path,default=ROOT/'cache/shared_query_regular')
+    if post_head:
+        for dataset in ('dist','ghl'):
+            p.add_argument(f'--{dataset}-window',type=int,nargs=2,metavar=('HISTORY_S','FORECAST_S'),
+                help=f'{dataset.upper()} history and forecast durations in seconds')
     args=p.parse_args(argv)
     args.post_head=post_head
+    args.tasks=dict(TASKS)
+    if post_head:
+        for dataset in ('dist','ghl'):
+            window=getattr(args,f'{dataset}_window')
+            if window is not None:
+                if min(window)<1:p.error(f'--{dataset}-window durations must be positive')
+                args.tasks[dataset]=tuple(window)
     for name in ('models','datasets','seeds','dist_selected_blocks'):
         value=getattr(args,name)
         if len(value)!=len(set(value)):p.error(f'{name} must be unique')
@@ -153,7 +167,7 @@ def main(argv=None,*,regular=False,post_head=False,config_builder=None):
     out=(args.output or ROOT/'results'/directory/f'{datetime.now():%Y%m%d_%H%M%S}_{os.getpid()}').resolve()
     out.mkdir(parents=True,exist_ok=False)
     manifest=dict(protocol='shared_query_regular_v1_native_aux' if regular else 'shared_query_backbones_v2_native_kl',models=args.models,datasets=args.datasets,seeds=args.seeds,
-        input_mode='FullExo',tasks={d:TASKS[d] for d in args.datasets},batch_size=args.batch_size,
+        input_mode='FullExo',tasks={d:args.tasks[d] for d in args.datasets},batch_size=args.batch_size,
         epochs=args.epochs,total_runs=len(args.models)*len(args.datasets)*len(args.seeds),
         oom_policy='record and skip OOM; continue; no automatic batch-size change',
         strict_reproducibility=True,shared_head_initialization='same seed and parameters for variable/type embeddings, query-Y, query-X and readout',
