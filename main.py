@@ -333,6 +333,19 @@ def main(args):
     if 'shared_query_head_seed' in train_config:
         from models.exogenous.shared_query import initialize_shared_query_head
         initialize_shared_query_head(model, train_config['shared_query_head_seed'])
+    post_head = model_config.get('post_head_exogenous')
+    if post_head is not None:
+        from models.exogenous.post_head import PostHeadExogenousForecast
+        if model_config['model_name'] == 'HiPatchQueryFusion':
+            from baseline.patch_fusion.vendor.hipatch import Intra_Inter_Patch_Graph_Layer
+            for layer in model.modules():
+                if isinstance(layer, Intra_Inter_Patch_Graph_Layer):
+                    layer.torch_reductions = True
+        model = PostHeadExogenousForecast(model, seed=train_config['random_seed'],
+            static_var_indices=train_dataset.packet.get('baseline_ids', ()), **post_head)
+        if 'regular_grid' in global_args:
+            global_args['regular_grid'].update(prediction_interpolation='linear',
+                output_alignment='native grid predictions interpolated at original observed Y timestamps')
     if args.distributed:
         model = model.to(torch.device("cuda", rank))
         model = torch.nn.parallel.DistributedDataParallel(model, device_ids=[rank])
@@ -423,7 +436,7 @@ def main(args):
         # save y_pred, y_true to self.result_save_dir/y_pred.npy, y_true.npy
         np.save(os.path.join(result_save_dir_path, "test_y_pred.npy"), y_pred)
         np.save(os.path.join(result_save_dir_path, "test_y_true.npy"), y_true)
-        if data_config["dataset_name"] in ("RegularGridDataset", "PreparedLinearDataset") or model_config["model_name"] in ("ExEn", "STRGCNDirect", "ExEnAligned", "ExEnGraphTransformer", "JointGraphTransformer", "DecayMPGNN", "CausalGraphMPGNN", "TripleMPGNN", "TTCNMPGNN", "TemporalAttentionMPGNN", "TemporalTripleMPGNN", "TemporalJointMPGNN", "BackboneQueryForecast", "RegularBackboneQueryForecast", "TPatchGNNFusion", "HiPatchFusion", "TPatchQueryFusion", "HiPatchQueryFusion", "MTANQueryFusion"):
+        if data_config["dataset_name"] in ("RegularGridDataset", "SharedQueryRegularDataset", "PreparedLinearDataset") or model_config["model_name"] in ("ExEn", "STRGCNDirect", "ExEnAligned", "ExEnGraphTransformer", "JointGraphTransformer", "DecayMPGNN", "CausalGraphMPGNN", "TripleMPGNN", "TTCNMPGNN", "TemporalAttentionMPGNN", "TemporalTripleMPGNN", "TemporalJointMPGNN", "BackboneQueryForecast", "RegularBackboneQueryForecast", "TPatchGNNFusion", "HiPatchFusion", "TPatchQueryFusion", "HiPatchQueryFusion", "MTANQueryFusion"):
             np.save(os.path.join(result_save_dir_path, "test_y_mask.npy"), trainer.last_eval_mask)
             np.save(os.path.join(result_save_dir_path, "test_var_idx.npy"), trainer.last_eval_var_idx)
         if evaluation_scaler is not None:
@@ -578,6 +591,12 @@ def main(args):
                     if model_config['model_params'].get('rolling_window_size') is not None else None))
             if 'regular_grid' in global_args:
                 protocol['regular_grid'] = dict(global_args['regular_grid'])
+            if post_head is not None:
+                protocol['post_head_exogenous'] = dict(post_head, native_head=True,
+                    backbone_inputs='historical Y and X',
+                    attention_sources='original historical and declared known future X observations',
+                    attention_scores='scaled scalar projections with source_time <= query_time mask',
+                    output='native forecast plus linear attention correction')
             protocol.update(target_names=[packet['names'][i] for i in evaluation_target_ids],
                 exogenous_var_ids=sorted(train_dataset.exogenous_var_ids),
                 forecast_inputs=('Y_history_only' if not train_dataset.use_exogenous else

@@ -2,6 +2,8 @@
 
 ## 新实验入口
 
+六个 baseline 保留原生预测头，在预测完成后对原始外生观测做时间掩码注意力并输出残差修正。运行 `python scripts/run_post_head_baselines.py --device cuda:1 --batch-size 32 --epochs 50`。默认四个数据集、五个 seed、FullExo。已知未来 X 通过满足 `s <= t` 的注意力进入最终预测。规则模型先把原生网格预测线性对齐到原始 Y 查询时刻。DAG 用原生 TC 预测的未来 X 生成基础预测，训练保留 TC/CC 辅助损失。mTAN 保留原生 KL。结果写入 `results/post_head_baselines`。
+
 批量实验默认跳过明确的OOM失败，记录日志/失败状态后继续后续模型、数据集和seed；不自动修改batch size。普通错误与用户中断不作为OOM吞掉。只含OOM失败的队列返回0，但缺seed仍标记不完整。[覆盖入口与结果检查](docs/OOM_CONTINUATION_zh.md)。
 
 三个规则 backbone 接统一查询解码器和预测头，仅 FullExo、不跑自己的模型：

@@ -36,12 +36,16 @@ def align_regular_predictions(out, var_idx, pred_mask, pad_mask, position, colum
 
 class RegularForecast(nn.Module):
     def __init__(self, global_args, method, d_model=64, d_ff=128, patch_len=16,
-                 n_heads=4, e_layers=2, dropout=.1, future_fusion=True):
+                 n_heads=4, e_layers=2, dropout=.1, future_fusion=True,
+                 dag_history_only=False):
         super().__init__()
         g = global_args['regular_grid']
         self.targets, self.exo = g['target_ids'], g['exogenous_ids']
         self.length = g['pred_len']
         self.method = method
+        self.dag_history_only = dag_history_only
+        if patch_len is None:
+            patch_len = min(16, max(1, g['seq_len']//2))
         n, x = len(self.targets), len(self.exo)
         # Derived metadata only: old model checkpoints remain loadable unchanged.
         columns = torch.full((max(self.targets+self.exo)+1,), -1, dtype=torch.long)
@@ -74,6 +78,17 @@ class RegularForecast(nn.Module):
                               if method != 'DAG' and x and future_fusion else None)
         global_args['regular_grid'].update(model=method, future_fusion=bool(self.future_fusion),
             future_extension='native TC/CC' if method == 'DAG' else 'external pointwise MLP' if self.future_fusion else 'history only')
+        if method == 'DAG' and dag_history_only:
+            global_args['regular_grid']['future_extension'] = 'native TC forecasts X for CC; observed future X used as TC supervision during training'
+
+    def _dag_history_forecast(self, history, future):
+        dag = self.core
+        temporal, predicted_x, temporal_loss = dag.temporal_encoder(
+            history, future if self.training else None, dag.use_t_exog)
+        covariance, covariance_loss = dag.cov_encoder(history, predicted_x, dag.use_c_exog)
+        prediction = dag.alpha*temporal + (1-dag.alpha)*covariance
+        auxiliary = dag.beta*(temporal_loss + covariance_loss) if self.training else 0.
+        return prediction, auxiliary
 
     def forward(self, batch_value, batch_var_idx, batch_pred_mask, batch_pad_mask,
                 batch_backbone_regular_history, batch_backbone_regular_future,
@@ -86,7 +101,8 @@ class RegularForecast(nn.Module):
             if not self.exo:
                 h = torch.cat([h, h.new_zeros(*h.shape[:2],1)], -1)
                 f = f.new_zeros(*f.shape[:2],1)
-            out, self.additional_loss = self.core(h, f)
+            forecast = self._dag_history_forecast if self.dag_history_only else self.core
+            out, self.additional_loss = forecast(h, f)
         else:
             outputs = []
             for j, core in enumerate(self.core):

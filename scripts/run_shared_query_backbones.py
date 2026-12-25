@@ -95,7 +95,8 @@ def summarize(out,rows,args):
             complete={r['seed'] for r in good}==set(args.seeds)
             row=dict(model=model,dataset=dataset,input_mode='FullExo',history=TASKS[dataset][0],forecast=TASKS[dataset][1],
                 expected_seeds=args.seeds,completed_seeds=[r['seed'] for r in good],complete=complete,
-                query_aggregation='node_attention',query_relation_reuse=False,
+                query_aggregation='post_head_attention' if getattr(args,'post_head',False) else 'node_attention',
+                query_relation_reuse=False,
                 native_kl_weight=native_kl_weight(dataset) if model=='mtan' else 0.)
             for metric in ('mse','mae'):
                 values=[r[metric] for r in good]
@@ -110,10 +111,12 @@ def summarize(out,rows,args):
         writer.writeheader();writer.writerows(summary)
 
 
-def main(argv=None,*,regular=False,config_builder=None):
-    models=REGULAR_MODELS if regular else MODELS
+def main(argv=None,*,regular=False,post_head=False,config_builder=None):
+    models=REGULAR_MODELS+MODELS[:3] if post_head else REGULAR_MODELS if regular else MODELS
     config_builder=config_builder or build_config
-    p=argparse.ArgumentParser(description='Regular backbones with shared query heads; FullExo only' if regular else __doc__)
+    description = ('Six native baselines with masked post-head exogenous attention; FullExo only' if post_head
+                   else 'Regular backbones with shared query heads; FullExo only' if regular else __doc__)
+    p=argparse.ArgumentParser(description=description)
     p.add_argument('--data-root',type=Path,default=ROOT/'data/tpatch-data')
     p.add_argument('--dist-data',type=Path,default=ROOT/'data/processed/DIST.npz')
     p.add_argument('--ghl-data',type=Path,default=ROOT/('data/prepared_linear/GHL_random_drop.npz' if regular else 'data/processed/GHL_random_drop.npz'))
@@ -130,10 +133,11 @@ def main(argv=None,*,regular=False,config_builder=None):
     p.add_argument('--small-model',action='store_true')
     p.add_argument('--plan-only',action='store_true')
     p.add_argument('--output',type=Path)
-    if regular:
+    if regular or post_head:
         p.add_argument('--seq-len',type=int,help='Optional input-grid override; default is train-fitted mean dynamic observation count')
         p.add_argument('--grid-cache-dir',type=Path,default=ROOT/'cache/shared_query_regular')
     args=p.parse_args(argv)
+    args.post_head=post_head
     for name in ('models','datasets','seeds','dist_selected_blocks'):
         value=getattr(args,name)
         if len(value)!=len(set(value)):p.error(f'{name} must be unique')
@@ -141,8 +145,9 @@ def main(argv=None,*,regular=False,config_builder=None):
     if any(not 0<=b<10 for b in args.dist_selected_blocks):p.error('DIST block IDs must be in 0..9')
     if any(v is not None and v<1 for v in (args.batch_size,args.epochs,args.chunk_size,args.score_budget,args.max_samples_per_split)):
         p.error('Numeric limits must be positive')
-    if regular and args.seq_len is not None and args.seq_len<2:p.error('--seq-len must be >=2')
-    out=(args.output or ROOT/('results/shared_query_regular' if regular else 'results/shared_query_backbones')/f'{datetime.now():%Y%m%d_%H%M%S}_{os.getpid()}').resolve()
+    if (regular or post_head) and args.seq_len is not None and args.seq_len<2:p.error('--seq-len must be >=2')
+    directory='post_head_baselines' if post_head else 'shared_query_regular' if regular else 'shared_query_backbones'
+    out=(args.output or ROOT/'results'/directory/f'{datetime.now():%Y%m%d_%H%M%S}_{os.getpid()}').resolve()
     out.mkdir(parents=True,exist_ok=False)
     manifest=dict(protocol='shared_query_regular_v1_native_aux' if regular else 'shared_query_backbones_v2_native_kl',models=args.models,datasets=args.datasets,seeds=args.seeds,
         input_mode='FullExo',tasks={d:TASKS[d] for d in args.datasets},batch_size=args.batch_size,
@@ -158,12 +163,19 @@ def main(argv=None,*,regular=False,config_builder=None):
         diagnostic=bool(args.small_model or args.max_samples_per_split or args.epochs!=50),plan_only=args.plan_only,
         commit=subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip(),
         working_tree_dirty=bool(subprocess.check_output(['git','status','--porcelain'],cwd=ROOT,text=True)))
-    if regular:
+    if regular or post_head:
         manifest.update(input_interpolation='linear; historical data only for history; supplied known X for future; endpoint hold; empty zero',
             grid_fit='training nonempty sample-dynamic-variable mean, rounded, minimum 2; same interval for future',
             seq_len_override=args.seq_len,prediction_interpolation='none; direct Y queries',
             grid_preparation='all splits before training; persistent cache shared across models/seeds',
             native_auxiliary_losses={'DAG':'native beta*(temporal L1 + covariate-history L1)'} if 'DAG' in args.models else {})
+    if post_head:
+        manifest.update(protocol='native_heads_post_head_exogenous_attention_v1',
+            shared_head_initialization='same seed for the residual attention projections only',
+            backbone_information_paths='historical Y and X; observed future X enters the forecast only after the native head',
+            prediction_interpolation='regular native predictions only, to original Y query times',
+            correction='scalar projections; scaled dot-product; source_time <= query_time mask; linear residual',
+            loss='common variable-macro masked MSE; DAG and mTAN retain their native auxiliary losses')
     (out/'manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
     rows=[]
     for seed in args.seeds:
